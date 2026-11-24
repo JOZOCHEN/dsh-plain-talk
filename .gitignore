@@ -28,3 +28,9 @@ experiments/packages/
 experiments/sealed/
 experiments/requests/
 experiments/*.json
+experiments/api-out/
+experiments/blind/
+experiments/blind-key.json
+experiments/api-check.json
+experiments/shards/
+experiments/*.jsonl
