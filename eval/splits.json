@@ -1,0 +1,40 @@
+{
+  "unit": "session",
+  "grouping": "project",
+  "target": {
+    "heldout": 80,
+    "validation": 80
+  },
+  "filled": {
+    "heldout": 82,
+    "validation": 73,
+    "dev": 247
+  },
+  "projects": [
+    {
+      "project": "p006",
+      "n": 135,
+      "split": "dev"
+    },
+    {
+      "project": "p001",
+      "n": 112,
+      "split": "dev"
+    },
+    {
+      "project": "p002",
+      "n": 82,
+      "split": "heldout"
+    },
+    {
+      "project": "p005",
+      "n": 70,
+      "split": "validation"
+    },
+    {
+      "project": "p003",
+      "n": 3,
+      "split": "validation"
+    }
+  ]
+}

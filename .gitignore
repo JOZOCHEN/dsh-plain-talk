@@ -2,3 +2,23 @@ node_modules/
 *.log
 .DS_Store
 *.tgz
+
+# 本地真实语料抽取物：只在本机分析，不入库、不随包发布
+corpus/extract/
+corpus/_*.cjs
+corpus/_*.txt
+
+# 评估语料含真实回复片段，只留本机
+eval/items.jsonl
+
+# 个人词汇库与本地配置
+plain-talk-vocab.json
+vocab-backup-*.json
+eval/spotcheck.md
+eval/*.local.md
+test/assess-stage*.json
+test/blind4*
+test/round4-map.json
+test/judge-compare.json
+test/stage1-*.json
+test/stage2-verdict.json

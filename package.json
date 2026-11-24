@@ -1,60 +1,60 @@
 {
- "name": "dsh-plain-talk",
- "version": "0.1.14",
- "description": "Composer toggle that shapes replies: conclusion first, inline quotes, no cross-turn references",
- "scripts": {
-  "test": "node test/selftest.mjs"
- },
- "type": "module",
- "license": "MIT",
- "keywords": [
-  "dsh",
-  "dsh-plugin",
-  "deepseek-harness",
-  "reply",
-  "readability",
-  "concision",
-  "composer"
- ],
- "repository": {
-  "type": "git",
-  "url": "git+https://github.com/lizilong1993/dsh-plain-talk.git"
- },
- "homepage": "https://github.com/lizilong1993/dsh-plain-talk",
- "bugs": {
-  "url": "https://github.com/lizilong1993/dsh-plain-talk/issues"
- },
- "files": [
-  "dsh",
-  "lib",
-  "cordis.patch.yml",
-  "locale/*.json",
-  "icon.png",
-  "README.md",
-  "README.en.md",
-  "CHANGELOG.md",
-  "LICENSE",
-  "test"
- ],
- "exports": {
-  ".": "./dsh/index.js",
-  "./client": "./lib/client.js",
-  "./rules": "./dsh/rules.js",
-  "./check": "./dsh/check.js",
-  "./locale/*.json": "./locale/*.json",
-  "./icon": "./icon.png",
-  "./package.json": "./package.json"
- },
- "engines": {
-  "node": ">=20"
- },
- "dsh": {
-  "bundle": {
-   "patch": "./cordis.patch.yml"
+  "name": "dsh-plain-talk",
+  "version": "0.1.15",
+  "description": "Composer toggle that shapes replies: conclusion first, inline quotes, no cross-turn references",
+  "scripts": {
+    "test": "node test/selftest.mjs && node test/verdict-selftest.cjs && node dsh/vocab-selftest.mjs"
   },
-  "client": {
-   "platform": "web",
-   "immediately": true
+  "type": "module",
+  "license": "MIT",
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "reply",
+    "readability",
+    "concision",
+    "composer"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/lizilong1993/dsh-plain-talk.git"
+  },
+  "homepage": "https://github.com/lizilong1993/dsh-plain-talk",
+  "bugs": {
+    "url": "https://github.com/lizilong1993/dsh-plain-talk/issues"
+  },
+  "files": [
+    "dsh",
+    "lib",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.png",
+    "README.md",
+    "README.en.md",
+    "CHANGELOG.md",
+    "LICENSE",
+    "test"
+  ],
+  "exports": {
+    ".": "./dsh/index.js",
+    "./client": "./lib/client.js",
+    "./rules": "./dsh/rules.js",
+    "./check": "./dsh/check.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.png",
+    "./package.json": "./package.json"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true
+    }
   }
- }
 }

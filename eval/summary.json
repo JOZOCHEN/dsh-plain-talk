@@ -1,0 +1,12 @@
+{
+  "candidates": 402,
+  "projects": 5,
+  "bySplit": {
+    "dev": 247,
+    "validation": 73,
+    "heldout": 82
+  },
+  "withFileAnchor": 253,
+  "withFailureAnchor": 326,
+  "modelCalls": 0
+}

@@ -36,6 +36,7 @@ import {
   setCategory,
   researchTargets,
 } from './vocab.js'
+import { readStore, selectTerms, renderPromptBlock, detectExplainRequest, listDecisions } from './vocab-policy.js'
 
 export const name = 'plain-talk'
 
@@ -184,12 +185,28 @@ export function apply(ctx) {
   // Language mix per Session. Vocabulary is profile-wide; this is not.
   const language = new Map()
 
+  // 最近几轮用户原话，仅用于按任务挑词；不落盘、不外传
+  const recentText = new Map()
+  const rememberRecentText = (sessionId, text) => {
+    if (!sessionId || !text) return
+    const list = recentText.get(sessionId) || []
+    list.push(String(text).slice(0, 400))
+    while (list.length > 3) list.shift()
+    recentText.set(sessionId, list)
+    while (recentText.size > MAX_SESSIONS) {
+      const oldest = recentText.keys().next().value
+      if (oldest === undefined) break
+      recentText.delete(oldest)
+    }
+  }
+
   const rememberUserText = (sessionId, text) => {
     if (!sessionId || !text) return
     const entry = language.get(sessionId) ?? { zh: 0, latin: 0 }
     entry.zh += (text.match(/[\u4e00-\u9fff]/g) ?? []).length
     entry.latin += (text.match(/[A-Za-z]/g) ?? []).length
     language.set(sessionId, entry)
+    rememberRecentText(sessionId, text)
     while (language.size > MAX_SESSIONS) {
       const oldest = language.keys().next().value
       if (oldest === undefined) break
@@ -211,7 +228,7 @@ export function apply(ctx) {
   }
 
   const knownFor = (sessionId, agent) => {
-    const tokens = new Set(knownSet(userVocab, sessionId))
+    const tokens = new Set(listDecisions(migrateStore(userVocab), 'no-explain').map((d) => d.term))
     const project = projectName(cwdOf(agent))
     if (project) tokens.add(project)
     return [...tokens]
@@ -259,6 +276,27 @@ export function apply(ctx) {
         return ''
       }
     },
+  }))
+
+  // 词汇库：只有用户确认过的词进入提示；没有确认词时返回空串
+  ctx.effect(() => ctx.systemPrompt.section({
+    name: SECTION_NAME + ':vocab',
+    order: SECTION_ORDER + 1,
+    text: (context) => {
+      try {
+        const sessionId = sessionIdOf(context)
+        if (!sessionId) return ''
+        if (!sessionEnabled(state, sessionId)) return ''
+        const store = readStore(vocabPath())
+        const texts = recentText.get(String(sessionId)) || []
+        const taskText = texts.length ? texts[texts.length - 1] : ''
+        const overrides = detectExplainRequest(taskText)
+        const sel = selectTerms(store, { taskText, recentTexts: texts.slice(-3), explainOverride: overrides })
+        return renderPromptBlock(sel)
+      } catch {
+        return ''
+      }
+    }
   }))
 
   // Loopback state route used by the composer button.
@@ -310,7 +348,7 @@ export function apply(ctx) {
     name: 'plain_talk_check',
     description:
       'Self-check one reply draft against the plain-talk rules before sending it. ' +
-      'Call it for a completion report or any reply longer than about 12 lines. ' +
+      'Call it for a completion report or any reply that is clearly long. ' +
       'It reports cross-turn wording, internal identifiers, pointer-only citations, ' +
       'unexplained opaque codes, and length/shape problems. All user-facing strings are Chinese.',
     parameters: {
