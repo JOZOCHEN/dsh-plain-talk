@@ -34,3 +34,7 @@ experiments/blind-key.json
 experiments/api-check.json
 experiments/shards/
 experiments/*.jsonl
+experiments/api-out2/
+experiments/blind2/
+experiments/exec-records/
+experiments/api-check2.json
