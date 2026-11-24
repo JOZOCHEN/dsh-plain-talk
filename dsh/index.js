@@ -36,6 +36,7 @@ import {
   setCategory,
   researchTargets,
 } from './vocab.js'
+import { resolvePrompt } from './styles.js';
 import { readStore, selectTerms, renderPromptBlock, detectExplainRequest, listDecisions } from './vocab-policy.js'
 
 export const name = 'plain-talk'
@@ -271,7 +272,7 @@ export function apply(ctx) {
       try {
         const sessionId = sessionIdOf(context)
         if (!sessionId) return ''
-        return sessionEnabled(state, sessionId) ? RULES : ''
+        return sessionEnabled(state, sessionId) ? resolvePrompt(process.env, RULES).text : ''
       } catch {
         return ''
       }

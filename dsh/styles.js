@@ -1,0 +1,92 @@
+// 表达风格锚定：用模型已经熟悉的范式名做提示，而不是逐条规则。
+// 本文件只放提示正文，不改检查器、不改词汇库行为。
+
+export const ANCHORS = {
+  plain: 'Plain Language',
+  reader: 'Smart Non-Expert',
+  bluf: 'BLUF',
+  eli5: 'ELI5',
+  whatNow: 'What? So What? Now What?',
+  progressive: 'Progressive Disclosure',
+};
+
+const EXAMPLES_ZH = `## 示例（照这个感觉写，不要照抄句子）
+
+例一：把技术操作翻成用户能用的结论
+不该写：TTL 从 3600s 降到 300s，缓存失效策略已优化。
+应该写：临时数据现在 5 分钟过期，原来是 1 小时。这样用户看到旧数据的时间会短一些。
+
+例二：解释陌生概念
+不该写：这里存在 race condition，需要加 mutex。
+应该写：两个任务可能同时改同一份数据，其中一个的结果会被另一个覆盖。现在改成排队改，一次只让一个进去。
+
+例三：说清事实边界
+不该写：连接池已扩容，问题已解决。
+应该写：先把能同时连数据库的数量调大了，但告警有没有停还没确认，原因也还没找到。`;
+
+export const STYLE_ZH = `# 说人话
+
+用 Plain Language 写，读者是一位聪明、但没有当前领域专业背景的成年人。
+
+先给结论和结果（BLUF），再按重要程度补充必要说明，最后才放技术细节（Progressive Disclosure）。重要风险和验证状态不要压到最后。
+
+解释复杂概念时用 ELI5 的思路：日常词汇、具体例子、准确的生活化比喻。保持成年人的语气，不硬凑比喻，不幼稚化。
+
+汇报工作时想清楚三件事：做了什么（What）、这意味着什么（So What）、接下来怎么办（Now What）。不要写成三个小标题。
+
+代码、命令、报错原文保持原样。`;
+
+export const STYLE_EN = `# Plain Talk
+
+Write in Plain Language for an intelligent adult with no domain-specific knowledge.
+
+Lead with the conclusion and the result (BLUF), then add only the explanation the reader needs, then technical detail (Progressive Disclosure). Never bury a risk or a verification status in the last section.
+
+Use ELI5-style explanations when helpful: familiar words, concrete examples, accurate analogies. Keep an adult tone; do not force analogies.
+
+When reporting work, cover what you did, what it means, and what happens next. Do not turn those into three headings.
+
+Keep code, commands, and error text verbatim.`;
+
+export const STYLE_PLUS_EXAMPLES = `${STYLE_ZH}
+
+${EXAMPLES_ZH}`;
+
+export const EXAMPLES_ONLY = `# 说人话
+
+按下面的示例写。示例是对理想表达的直接描述，比规则更准。
+
+${EXAMPLES_ZH}`;
+
+// 实验臂：名字 -> 提示正文
+export const ARMS = {
+  'v6-rules': null, // 占位：由 rules.js 提供，避免把两套提示混在一个文件里
+  'style-zh': STYLE_ZH,
+  'style-en': STYLE_EN,
+  'style-plus-examples': STYLE_PLUS_EXAMPLES,
+  'examples-only': EXAMPLES_ONLY,
+};
+
+export const ARM_NOTES = {
+  'v6-rules': '对照组：当前 v6 详细规则正文',
+  'style-zh': '只给中文风格锚点，不给规则清单',
+  'style-en': '与 style-zh 同一设计，改用英文提示（验证语言是否本身是变量）',
+  'style-plus-examples': '风格锚点 + 三个改写示例',
+  'examples-only': '只给三个示例，不给风格指令',
+};
+
+/** 每个臂必须包含的锚点，用于自检提示没写漏。 */
+export const REQUIRED_ANCHORS = {
+  'style-zh': ['Plain Language', 'BLUF', 'Progressive Disclosure', 'ELI5'],
+  'style-en': ['Plain Language', 'BLUF', 'Progressive Disclosure', 'ELI5'],
+  'style-plus-examples': ['Plain Language', 'BLUF', 'Progressive Disclosure', 'ELI5', '例一', '例二', '例三'],
+  'examples-only': ['例一', '例二', '例三'],
+};
+
+/** 按环境变量选臂；未指定或未知时回落到 v6 规则正文。 */
+export function resolvePrompt(env, fallback) {
+  const arm = String((env && env.PLAIN_TALK_ARM) || '').trim();
+  if (!arm || arm === 'v6-rules') return { arm: 'v6-rules', text: fallback };
+  if (Object.prototype.hasOwnProperty.call(ARMS, arm) && ARMS[arm]) return { arm, text: ARMS[arm] };
+  return { arm: 'v6-rules', text: fallback };
+}

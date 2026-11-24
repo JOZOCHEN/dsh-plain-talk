@@ -3,7 +3,7 @@
   "version": "0.1.15",
   "description": "Composer toggle that shapes replies: conclusion first, inline quotes, no cross-turn references",
   "scripts": {
-    "test": "node test/selftest.mjs && node test/verdict-selftest.cjs && node dsh/vocab-selftest.mjs"
+    "test": "node test/selftest.mjs && node test/verdict-selftest.cjs && node dsh/vocab-selftest.mjs && node experiments/selftest.mjs"
   },
   "type": "module",
   "license": "MIT",
