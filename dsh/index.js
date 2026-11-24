@@ -229,7 +229,7 @@ export function apply(ctx) {
   }
 
   const knownFor = (sessionId, agent) => {
-    const tokens = new Set(listDecisions(migrateStore(userVocab), 'no-explain').map((d) => d.term))
+    const tokens = new Set(listDecisions(userVocab, 'no-explain').map((d) => d.term))
     const project = projectName(cwdOf(agent))
     if (project) tokens.add(project)
     return [...tokens]
