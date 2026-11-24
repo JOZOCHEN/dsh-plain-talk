@@ -24,3 +24,7 @@ test/stage1-*.json
 test/stage2-verdict.json
 # 实验渲染产物含真实请求片段，只留本机
 experiments/out/
+experiments/packages/
+experiments/sealed/
+experiments/requests/
+experiments/*.json
