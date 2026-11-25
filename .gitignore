@@ -40,3 +40,6 @@ experiments/exec-records/
 experiments/api-check2.json
 # 盲评映射表与生成产物只留本机
 experiments/blind2/key.json
+experiments/r2/
+experiments/exec-records-r2/
+experiments/round2-scenarios.json
