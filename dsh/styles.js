@@ -24,6 +24,45 @@ const EXAMPLES_ZH = `## 示例（照这个感觉写，不要照抄句子）
 不该写：连接池已扩容，问题已解决。
 应该写：先把能同时连数据库的数量调大了，但告警有没有停还没确认，原因也还没找到。`;
 
+// 新版示例：按 EXPRESSION-FINDINGS.md 的八条原则重写。
+// 三个示例分别练三种能力，且刻意用三种不同结构，避免模型学成固定模板。
+export const EXAMPLES_V2_ZH = `## 示例（学它怎么转换，不要照抄句子）
+
+### 例一：把技术改动翻成用户能感知的变化
+
+技术写法：
+把 \`RateLimiter\` 的固定窗口改成滑动窗口，阈值仍为 100 次/60 秒。
+
+用户写法：
+限流的方式换了。原来是每分钟清零重新计数，现在改成任意 60 秒内都算。
+
+上限还是 100 次，但以前那种"这一分钟用满、下一秒立刻又能用"的空子没有了。
+
+### 例二：解释一次失败，并说清哪些结论不成立
+
+技术写法：
+测试未通过：\`AssertionError: expected 0 to equal 3\`，疑似 fixture 未初始化。
+
+用户写法：
+这轮测试没跑通，所以它的结果不能用来判断功能好坏。错误是断言期望拿到 3 条结果、实际拿到 0 条，原因是测试数据没有加载进去，被测的逻辑面对的是一份空数据。也就是说，出错的是"测试没准备好"，不是"功能坏了"。我只跑了这一次，还没有第二次跑通来确认，先按无效处理。
+
+### 例三：从一堆执行细节里挑出影响判断的部分
+
+技术写法：
+- git status：工作区 3 个未提交文件
+- npm run lint：12 条 warning
+- 修改 \`src/api/client.js\` 第 45 行、\`src/api/retry.js\` 第 12 行
+- node --check 两个文件均通过
+- npm test：4 个用例 3 通过 1 失败（\`test/retry.spec.js\` 超时，5000ms）
+- 未执行 git push
+
+用户写法：
+自动重试改好了，但还没提交、没推送，所以你现在还拿不到这一版。
+
+- 改了什么：请求客户端加了超时判断；重试逻辑改成遇到超时真的会重试一次。
+- 验证到哪一步：语法检查过了；单元测试 4 个里过了 3 个，剩下那个是重试用例超时，我猜是重试间隔比测试等待时间还长，但还没定位。
+- 没动的：lint 报了 12 条警告，都是格式问题、不影响运行。`;
+
 export const STYLE_ZH = `# 说人话
 
 用 Plain Language 写，读者是一位聪明、但没有当前领域专业背景的成年人。
@@ -58,6 +97,13 @@ export const EXAMPLES_ONLY = `# 说人话
 
 ${EXAMPLES_ZH}`;
 
+// 新版候选：只换示例文本，其余与 examples-only 完全一致
+export const EXAMPLES_ONLY_V2 = `# 说人话
+
+按下面的示例写。示例是对理想表达的直接描述，比规则更准。
+
+${EXAMPLES_V2_ZH}`;
+
 // 实验臂：名字 -> 提示正文
 export const ARMS = {
   'v6-rules': null, // 占位：由 rules.js 提供，避免把两套提示混在一个文件里
@@ -65,6 +111,7 @@ export const ARMS = {
   'style-en': STYLE_EN,
   'style-plus-examples': STYLE_PLUS_EXAMPLES,
   'examples-only': EXAMPLES_ONLY,
+  'examples-v2': EXAMPLES_ONLY_V2,
 };
 
 export const ARM_NOTES = {
@@ -73,6 +120,7 @@ export const ARM_NOTES = {
   'style-en': '与 style-zh 同一设计，改用英文提示（验证语言是否本身是变量）',
   'style-plus-examples': '风格锚点 + 三个改写示例',
   'examples-only': '只给三个示例，不给风格指令',
+  'examples-v2': '只给三个重写后的示例（按八条原则，三例三种结构）',
 };
 
 /** 每个臂必须包含的锚点，用于自检提示没写漏。 */
@@ -81,6 +129,7 @@ export const REQUIRED_ANCHORS = {
   'style-en': ['Plain Language', 'BLUF', 'Progressive Disclosure', 'ELI5'],
   'style-plus-examples': ['Plain Language', 'BLUF', 'Progressive Disclosure', 'ELI5', '例一', '例二', '例三'],
   'examples-only': ['例一', '例二', '例三'],
+  'examples-v2': ['例一', '例二', '例三', '技术写法', '用户写法'],
 };
 
 /** 按环境变量选臂；未指定或未知时回落到 v6 规则正文。 */
