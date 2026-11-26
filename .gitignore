@@ -46,3 +46,7 @@ experiments/round2-scenarios.json
 experiments/r3/
 experiments/exec-records-r3/
 experiments/round3-scenarios.json
+experiments/live-v3/runs/
+experiments/live-v3/backup/
+experiments/live-v3/npm-test.txt
+experiments/live-v3/sensitive-check.json

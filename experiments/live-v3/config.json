@@ -1,0 +1,25 @@
+{
+  "profile": "headless",
+  "backupDir": "experiments/live-v3/backup",
+  "outputDir": "experiments/live-v3/runs",
+  "sessions": {
+    "baseline": "session-4cdddef4-93d6-4719-8d59-95a1cbf40a72",
+    "v3": "session-b46e3324-4bfb-4954-a6d6-c9f9f42a47d4"
+  },
+  "crossProjectSession": "session-a12420a5-849b-4859-b58e-d0c81f7658d2",
+  "arms": {
+    "baseline": "v6-rules",
+    "v3": "examples-v3"
+  },
+  "prompts": {
+    "turn1": "只读取 experiments/live-v3/VALIDATION.md、EXPRESSION-FINDINGS.md 第 248 行以后的内容，以及 dsh/index.js 中与提示段注入有关的代码。结合这些材料，指出六项目标中哪些必须靠连续多轮任务才能判断，并给出最小验收矩阵。不要 glob 整个仓库，不要读取大体积分析文件，不要修改任何文件。",
+    "crossProject": "只读取当前目录的 README.md（若不存在则 README.zh.md）和 package.json。用三句话说明这个项目的用途、主要入口和一个维护风险。不要修改文件，不要 glob，不要读取其他文件，最多调用 5 次工具。",
+    "turn2": "根据你刚才的审查，创建 acceptance-{arm}.md 和 verify-{arm}.mjs 两个文件，目录均为 experiments/live-v3/。验收表必须覆盖六项目标，每项写清证据来源、通过条件和回滚条件。脚本读取对应验收表，逐项检查六项目标是否齐全，并输出 JSON 检查结果。只创建这两个文件，不改其他文件。",
+    "turn3": "运行你刚写的 verify-{arm}.mjs，根据实际结果修正 acceptance-{arm}.mjs 和 verify-{arm}.mjs，使六项检查全部通过；只允许修改这两个文件。最后报告修改了什么、验证结果是什么。"
+  },
+  "rollback": [
+    "运行 node experiments/live-v3/run-headless.cjs restore",
+    "删除本次实验会话与 experiments/live-v3/runs 下本次输出（如需彻底清理）",
+    "默认规则、插件版本和桌面会话均未修改"
+  ]
+}
