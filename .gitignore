@@ -43,3 +43,6 @@ experiments/blind2/key.json
 experiments/r2/
 experiments/exec-records-r2/
 experiments/round2-scenarios.json
+experiments/r3/
+experiments/exec-records-r3/
+experiments/round3-scenarios.json

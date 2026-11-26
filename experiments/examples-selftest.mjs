@@ -1,5 +1,5 @@
 // 示例合规自检：六条要求逐条验证，不靠人工读
-import { EXAMPLES_V2_ZH, ARMS, ARM_NOTES } from '../dsh/styles.js';
+import { EXAMPLES_V2_ZH, EXAMPLES_V3_ZH, EXAMPLES_V3_CORE_ZH, ARMS, ARM_NOTES } from '../dsh/styles.js';
 
 let failed = 0;
 const check = (label, ok, detail = '') => {
@@ -86,6 +86,17 @@ check('v6 仍由 rules.js 提供（占位为空）', ARMS['v6-rules'] === null);
 
 // 新版示例不应把旧示例原样带进来
 check('新版不复用旧示例句子', !/TTL 从 3600s/.test(ex) && !/race condition/.test(ex) && !/连接池已扩容/.test(ex));
+
+// 第三轮：例一、例二必须与 v2 完全相同；只允许例三改变
+const cutAt3 = (s) => s.indexOf('### 例三');
+check('v3 的例一例二与 v2 逐字节相同', EXAMPLES_V3_ZH.slice(0, cutAt3(EXAMPLES_V3_ZH)) === EXAMPLES_V2_ZH.slice(0, cutAt3(EXAMPLES_V2_ZH)));
+const v3Ex3 = EXAMPLES_V3_ZH.slice(cutAt3(EXAMPLES_V3_ZH));
+check('v3 例三把证据边界写进示例', /推不出|完全没有数据/.test(v3Ex3));
+check('v3 例三说明任务无关信息也要报告', /这跟并发无关/.test(v3Ex3) && /具体值我没有写在这里/.test(v3Ex3));
+check('v3 例三不把“仍有连接池余量”推成“并发安全”', /先跑 300 并发/.test(v3Ex3) && /还不能把并发/.test(v3Ex3));
+check('v3-core 只比 v3 多一句事实约束', EXAMPLES_V3_CORE_ZH.startsWith(EXAMPLES_V3_ZH) && EXAMPLES_V3_CORE_ZH.length > EXAMPLES_V3_ZH.length);
+check('v3 和 v3-core 都已注册为实验臂', Boolean(ARMS['examples-v3']) && Boolean(ARMS['examples-v3-core']));
+check('两个 v3 臂都有说明', Boolean(ARM_NOTES['examples-v3']) && Boolean(ARM_NOTES['examples-v3-core']));
 
 console.log(failed === 0 ? 'examples-selftest: all passed' : 'examples-selftest: ' + failed + ' failed');
 process.exit(failed === 0 ? 0 : 1);
