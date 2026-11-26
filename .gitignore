@@ -50,3 +50,13 @@ experiments/live-v3/runs/
 experiments/live-v3/backup/
 experiments/live-v3/npm-test.txt
 experiments/live-v3/sensitive-check.json
+experiments/live-v3/metrics.json
+experiments/live-v3/vocab-diff.json
+experiments/live-v3/final-ab/runs/
+experiments/live-v3/final-ab/backup/
+experiments/live-v3/final-ab/sealed/
+experiments/live-v3/final-ab/work/
+experiments/live-v3/final-ab/task/
+experiments/live-v3/final-ab/blind/
+experiments/live-v3/final-ab/metrics.json
+experiments/live-v3/final-ab/npm-test.txt

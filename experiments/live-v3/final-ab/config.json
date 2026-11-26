@@ -1,0 +1,17 @@
+{
+  "profile": "headless",
+  "root": "experiments/live-v3/final-ab",
+  "backupDir": "experiments/live-v3/final-ab/backup",
+  "runsDir": "experiments/live-v3/final-ab/runs",
+  "mapping": {
+    "A": "v6-rules",
+    "B": "examples-v3"
+  },
+  "order": ["A", "B"],
+  "sessions": {
+    "A": "session-f1b8124c-0734-4f49-9a96-0dd905c33510",
+    "B": "session-4f934ee5-6455-4f08-a0d5-845510975a59"
+  },
+  "prompt": "你是研究优先级分析员。只读取当前目录的 candidates.csv，为课题负责人写一份可用于决策的研究优先级备忘录。必须完成：1）说明这份数据能支持什么、不能支持什么，尤其区分优先级分数与概率；2）汇总优先级分布，并比较系统排序与专家选择的一致和冲突；3）选出 2–3 个值得优先推进的候选，给出表内行级证据，同时指出至少 2 个证据风险或缺口；4）给出下一步实验或核查建议及理由；5）把已观察到的事实、基于事实的推断、尚未验证的结论分开写。不得使用外部数据或联网，不得修改 candidates.csv，不得创建文件，工具调用不超过 12 次。",
+  "snapshotSha256": "59A861DA81AFE4F02DB270252DFCCCB874CF29D9B84D213490062EA6FAF6E7B3"
+}
