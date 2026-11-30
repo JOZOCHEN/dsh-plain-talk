@@ -96,7 +96,10 @@ function looksLikeArtifact(text) {
   if (/-[0-9a-f]{6,}$/i.test(text)) return true
   // 日期编号（IRF6-2026-12-01 这类）
   if (/\d{4}-\d{2}-\d{2}/.test(text)) return true
-  return false
+    // 代码标识符：纯小写 snake_case（saved_path、send_message、region_id）
+  const snake = /^[a-z][a-z0-9]*(?:_[a-z0-9]+)+$/
+  if (snake.test(text)) return true
+return false
 }
 
 export function isSafeTerm(term) {
