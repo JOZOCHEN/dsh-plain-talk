@@ -9,6 +9,7 @@ import {
   detectExplainRequest,
   emptyStore,
   listDecisions,
+  listPreferences,
   migrateStore,
   readStore,
   renderPromptBlock,
@@ -175,7 +176,24 @@ const explained = await callVocab(env, { action: 'explain', terms: ['幂等性']
 check('explain 写入成功', explained.ok, true)
 check('explain 落在 decisions', listDecisions(readStore(vocabFile), 'explain').map((d) => d.term), ['幂等性'])
 
-// ---------- 7. 关闭开关后停止自动行为 ----------
+// ---------- 7. 类别级偏好 ----------
+const prefDenied = await callVocab(env, { action: 'preference', category: 'domain', policy: 'explain' })
+check('无用户原话不能设类别偏好', prefDenied.ok, false)
+say(env, 's-on', '计算机相关的专业概念默认简单解释一下')
+const pref = await callVocab(env, { action: 'preference', category: 'domain', policy: 'explain' })
+check('用户明说后可以设类别偏好', pref.ok, true)
+checkTrue('偏好写进存储', listPreferences(readStore(vocabFile)).some((p) => p.category === 'domain' && p.policy === 'explain'))
+checkTrue('偏好进入提示块', vocabText(env, 's-on').includes('one-line gloss on 专业词汇'))
+checkTrue('没有本轮任务文本时偏好仍然生效', vocabText(env, 's-fresh').includes('专业词汇'))
+const cleared = await callVocab(env, { action: 'preference', category: 'domain', policy: 'auto' })
+check('auto 取消偏好', cleared.ok, true)
+check('取消后不再注入', vocabText(env, 's-fresh'), '')
+
+// 观察列表只做展示，不影响解释
+const observed = await callVocab(env, { action: 'list', scope: 'observed' })
+checkTrue('可以查看观察到的词', /观察到/.test(observed.text))
+
+// ---------- 8. 关闭开关后停止自动行为 ----------
 const before = JSON.stringify(fileStore().observations)
 say(env, 's-off', '关闭状态下我提到了 Prometheus 和 Grafana')
 check('关闭后不写词汇库', JSON.stringify(fileStore().observations), before)

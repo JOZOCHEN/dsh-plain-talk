@@ -93,7 +93,9 @@ So the first use of a term, a pasted report full of terms, or a file name only a
 * "Explain X" overrides history: even a term confirmed earlier is explained again this turn.
 * File names, paths, URLs, commit hashes, session ids and experiment codes (EXP-7, DEV-1K, run-3) are never learned as vocabulary.
 
-Maintain it with `plain_talk_vocab`: `list` / `status` / `add` / `explain` / `remove` / `classify`, or with `node dsh/vocab-cli.js status|list|set|remove|which|render`.
+Maintain it with `plain_talk_vocab`: `list` (add `scope: observed` to see observations) / `status` / `add` / `explain` / `remove` / `classify` / `preference`, or with `node dsh/vocab-cli.js status|list|set|remove|which|render`.
+
+`preference` sets a category-wide default, for example "explain computer-science concepts by default" applies to the domain category. It needs the user's own words; the agent guessing "you are a programmer" is refused. A term-level confirmation outranks the category preference.
 
 An old v1 vocabulary is migrated before the first write: every old entry becomes an observation, the decision layer starts empty (v1 never recorded a real user confirmation), and the original file is kept as `plain-talk-vocab.json.bak-v1.json`. Migration is idempotent.
 

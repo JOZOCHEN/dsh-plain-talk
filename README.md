@@ -93,7 +93,9 @@ dsh plugin --profile desktop add ./dsh-plain-talk
 * 你要求"解释一下 X"时覆盖历史设置：就算以前记为不用解释，这轮也会解释。
 * 文件名、路径、URL、提交哈希、会话号、实验代号（EXP-7、DEV-1K、run-3）不会被自动记成词汇。
 
-维护用 `plain_talk_vocab`：`list` / `status` / `add` / `explain` / `remove` / `classify`，或命令行 `node dsh/vocab-cli.js status|list|set|remove|which|render`。
+维护用 `plain_talk_vocab`：`list`（可加 `scope: observed` 看观察词）/ `status` / `add` / `explain` / `remove` / `classify` / `preference`，或命令行 `node dsh/vocab-cli.js status|list|set|remove|which|render`。
+
+`preference` 设的是类别级默认，比如你说"计算机相关的概念默认简单解释"，它就对「专业词汇」这一类生效；同样需要你亲口说过，Agent 自己推断"你是程序员"不算。具体词上的确认优先于类别偏好。
 
 旧版词汇库会在第一次写入前自动迁移：旧条目全部降级为观察记录，确认层从空开始（旧版本没有任何一次真实用户确认），原文件留一份 `plain-talk-vocab.json.bak-v1.json`。迁移幂等，可重复执行。
 

@@ -8,6 +8,8 @@
 - "调研 X"结束后不再把 X 升级为已知，只在本轮要求解释，轮结束清除。
 - 用户主动问"X 是什么 / 解释一下 X"时覆盖历史的免解释设置。
 - `plain_talk_vocab` 新增 `status`、`explain`；`add` 需要用户原话授权，Agent 自行确认会被拒绝并说明原因。
+- 新增类别级偏好：`preference` 可把「专业词汇 / 常识词汇 / 项目名」整类设为需要或不需要解释，同样需要用户原话授权；具体词的确认优先。
+- `list` 新增 `scope: observed`，可以查看观察到的词（只做统计，不影响解释）。
 - 旧词汇库在首次写入前自动迁移：旧条目全部降级为观察记录，确认层从空开始；保留 `plain-talk-vocab.json.bak-v1.json`；迁移幂等。
 - 词汇库改为每个 DSH profile 一份（`profiles/<profile>/plain-talk-vocab.json`），首次使用自动接续旧的共享文件并留 `.legacy-shared.json` 备份。
 - 每次写入前重读文件，多窗口并发写不会用旧快照覆盖别人刚写入的确认。

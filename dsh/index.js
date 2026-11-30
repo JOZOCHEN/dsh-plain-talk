@@ -25,11 +25,14 @@ import { analyze } from './check.js'
 import { CATEGORIES, researchTargets } from './vocab.js'
 import { resolvePrompt } from './styles.js'
 import {
+  authorizePreference,
   authorizeUserConfirmation,
   clearPending,
+  clearPreference,
   detectExplainRequest,
   isAutoLearnable,
   listDecisions,
+  listPreferences,
   markPending,
   pendingFor,
   readStore,
@@ -41,6 +44,7 @@ import {
   selectTerms,
   setObservationCategory,
   setPolicy,
+  setPreference,
   statusOf,
   updateStore,
 } from './vocab-policy.js'
@@ -387,9 +391,12 @@ export function apply(ctx) {
         const id = String(sessionId)
         const texts = userTextsFor(id)
         const taskText = latestUserTextFromSession(context?.agent) || (texts.length ? texts[texts.length - 1] : '')
-        if (!taskText) return ''
         const current = readStore(vocabFile)
-        const overrides = [...new Set([...detectExplainRequest(taskText), ...pendingFor(current, id)])]
+        // 类别级偏好是全局设定，没有本轮任务文本时也要生效。
+        if (!taskText && listPreferences(current).length === 0) return ''
+        const overrides = taskText
+          ? [...new Set([...detectExplainRequest(taskText), ...pendingFor(current, id)])]
+          : []
         const selection = selectTerms(current, {
           taskText,
           recentTexts: texts.slice(-3),
@@ -515,15 +522,21 @@ export function apply(ctx) {
       'Maintain what this reader already knows. Actions: list, status, add, explain, remove, classify. ' +
       'add marks terms as "the user confirmed they know it" and is refused unless the real user message said so. ' +
       'explain marks terms as "always give a short gloss". remove deletes one confirmation. ' +
+      'Maintain what this reader already knows. Actions: list, status, add, explain, remove, classify, preference. ' +
+      'add marks terms as "the user confirmed they know it" and is refused unless the real user message said so. ' +
+      'explain marks terms as "always give a short gloss". remove deletes one confirmation. ' +
       'classify only changes a term category (common/domain/project/unclassified), which never suppresses an explanation. ' +
+      'preference sets a whole category to "explain" or "no-explain" ("不要传 auto，用 preference 的 clear 分支"). ' +
       'All user-facing strings are Chinese.',
     parameters: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: ['list', 'status', 'add', 'explain', 'remove', 'classify'] },
+        action: { type: 'string', enum: ['list', 'status', 'add', 'explain', 'remove', 'classify', 'preference'] },
         terms: { type: 'array', items: { type: 'string' }, description: 'Terms for add/explain/remove.' },
         term: { type: 'string', description: 'One term for status/classify.' },
         category: { type: 'string', enum: Object.keys(CATEGORIES) },
+        scope: { type: 'string', enum: ['decisions', 'observed'], description: 'list scope; defaults to decisions.' },
+        policy: { type: 'string', enum: ['explain', 'no-explain', 'auto'], description: 'preference policy; auto clears it.' },
       },
       required: ['action'],
       additionalProperties: false,
@@ -548,15 +561,30 @@ export function apply(ctx) {
         store = readStore(vocabFile)
         const noExplain = listDecisions(store, 'no-explain').map((decision) => decision.term)
         const explain = listDecisions(store, 'explain').map((decision) => decision.term)
-        const observations = Object.keys(store.observations || {}).length
+        const observations = Object.keys(store.observations || {})
         const pending = pendingFor(store, sessionId)
+        const preferences = listPreferences(store)
         const show = (items) => (items.length > 12 ? items.slice(0, 12).join('、') + ' …' : items.join('、'))
+        if (args?.scope === 'observed') {
+          const top = Object.entries(store.observations || {})
+            .sort((a, b) => (b[1].count || 0) - (a[1].count || 0))
+            .map(([term]) => term)
+          return {
+            ok: true,
+            text: top.length
+              ? `观察到 ${top.length} 个词（只做统计，不影响解释）：${show(top)}`
+              : '还没有观察到任何词。',
+          }
+        }
         const lines = [
-          `已确认 ${noExplain.length + explain.length} 条（不用解释 ${noExplain.length} / 需要解释 ${explain.length}），观察记录 ${observations} 条（不影响措辞），本会话待解释 ${pending.length} 条。`,
+          `已确认 ${noExplain.length + explain.length} 条（不用解释 ${noExplain.length} / 需要解释 ${explain.length}），观察记录 ${observations.length} 条（不影响措辞），本会话待解释 ${pending.length} 条。`,
         ]
         if (noExplain.length) lines.push(`不用解释：${show(noExplain)}`)
         if (explain.length) lines.push(`需要解释：${show(explain)}`)
         if (pending.length) lines.push(`本轮要解释：${show(pending)}`)
+        if (preferences.length) {
+          lines.push('类别偏好：' + preferences.map((p) => `${CATEGORIES[p.category]}=${p.policy === 'explain' ? '要解释' : '不用解释'}`).join('；'))
+        }
         if (!noExplain.length && !explain.length) lines.push('还没有确认过的词；观察记录不会改变措辞。')
         return { ok: true, text: lines.join('\n') }
       }
@@ -635,7 +663,40 @@ export function apply(ctx) {
         return { ok: true, text: `已把「${term}」归到「${CATEGORIES[category]}」。归类只影响整理，不影响是否解释。` }
       }
 
-      return { ok: false, text: `未知 action「${action}」。用 list / status / add / explain / remove / classify。` }
+      if (action === 'preference') {
+        const category = String(args?.category ?? '')
+        const policy = String(args?.policy ?? '')
+        if (!CATEGORIES[category]) {
+          return { ok: false, text: `需要 category（${Object.keys(CATEGORIES).join(' / ')}）。` }
+        }
+        if (policy === 'auto') {
+          let cleared = false
+          store = updateStore(vocabFile, (fresh) => {
+            cleared = clearPreference(fresh, category)
+            return fresh
+          })
+          return { ok: true, text: cleared ? `已取消「${CATEGORIES[category]}」的类别偏好。` : `「${CATEGORIES[category]}」本来就没有类别偏好。` }
+        }
+        if (!['explain', 'no-explain'].includes(policy)) {
+          return { ok: false, text: 'policy 只接受 explain / no-explain / auto（auto 表示取消）。' }
+        }
+        if (!authorizePreference(userTextsFor(sessionId), policy)) {
+          return {
+            ok: false,
+            text: `用户没有说过「${CATEGORIES[category]}默认${policy === 'explain' ? '解释' : '不用解释'}」这类话，不能由 Agent 代为设定。这次按具体情况处理就好。`,
+          }
+        }
+        store = updateStore(vocabFile, (fresh) => {
+          setPreference(fresh, category, policy, '用户明确要求')
+          return fresh
+        })
+        return {
+          ok: true,
+          text: `已设定：${CATEGORIES[category]}默认${policy === 'explain' ? '给一句解释' : '不用解释'}。它只影响这一类词，具体词上的确认仍然优先。`,
+        }
+      }
+
+      return { ok: false, text: `未知 action「${action}」。用 list / status / add / explain / remove / classify / preference。` }
     },
   }))
 
