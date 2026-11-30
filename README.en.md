@@ -14,15 +14,15 @@
   <img alt="dsh-plugin" src="https://img.shields.io/badge/dsh--plugin-ready-478CBF?style=flat-square&logo=deepseek&logoColor=white">
 </p>
 
-A reply-shaping plugin for DeepSeek Harness: a "Plain talk" switch in the composer. When on, replies lead with the conclusion, stay under 12 lines by default, paste cited text directly, gloss a code with one plain sentence the first time it appears, and remember the words you already know.
+A reply-shaping plugin for DeepSeek Harness: a "Plain talk" switch in the composer. When on, replies lead with the conclusion, let length follow the task, give a conclusion plus location for citations, gloss a code with one plain sentence the first time it appears, and remember only the words you explicitly confirmed.
 
 ## What it does
 
 * **Conclusion first**: the first line is the answer or the verdict; no restating the question, no "let me take a look".
-* **Short by default**: ≤12 lines / 300 characters; depth only when you ask for it.
-* **Self-contained**: no "as mentioned above / earlier / last round"; a code (EXP-7, DEV-1K, run-3) is written as `EXP-7 (one sentence explaining it)` on first use.
-* **Readable citations**: when giving `file:line`, paste the quoted lines.
-* **Vocabulary**: words you have used, project names and common terms count as known; "research X" still explains X on the first reply, then remembers it. Codes never enter the list.
+* **Length follows the task**: one line when one line does it, longer when the steps, evidence, or caveats need room. No line or character cap, and never drop verification details to look short.
+* **Self-contained**: no "as mentioned above / earlier / last round"; a code (EXP-7, DEV-1K, run-3) gets one plain sentence the first time it appears.
+* **Readable citations**: give the conclusion and the exact location; paste the quoted lines when the user needs to check the source.
+* **Vocabulary memory**: only a term you explicitly confirmed stops being explained; words you typed, pasted reports and file names are observations only. "Research X" still explains X this turn.
 
 ## Results
 
@@ -78,29 +78,33 @@ Restart DSH after installing.
 
 ## Vocabulary
 
-`$DSH_HOME/plain-talk-vocab.json`, shared across sessions.
+`$DSH_HOME/plain-talk-vocab.json`, shared across sessions. It holds three layers with very different power:
 
-|Category|Meaning|Examples|
+|Layer|What it records|Changes wording?|
 |-|-|-|
-|common|built in, not explained|arXiv, DOI, API, GPU|
-|domain|field terms you have used|diffusion models, AUROC|
-|project / product name|repositories, products, workspace names|AcmeService_V2, DataHub_V3|
-|unclassified|recorded, not classified|other detected terms|
+|observations|words you typed; statistics only|**No**, never affects explanations|
+|decisions|what you explicitly confirmed ("I know it" / "always explain")|**Yes**; the only layer that takes effect|
+|pending|subjects this turn must explain|this turn only; cleared when the turn ends|
 
-Internal codes (EXP-7, DEV-1K, run-3) never enter the list: every occurrence is treated as unknown so the model explains it again.
+So the first use of a term, a pasted report full of terms, or a file name only adds an observation. The plugin will not conclude that you already know it.
 
-"Research X" has two steps: X is first marked pending and the first reply explains it as usual; after the reply is delivered it is written into the list. Common terms (such as arXiv) are unaffected; internal codes are never recorded.
+* `plain_talk_vocab` records "no explanation needed" only when a real user message said so; an agent calling it on its own is refused and told the user's words are missing.
+* "Research X" marks X as pending: this turn still explains X, and the mark is cleared at turn end. X does **not** become "known".
+* "Explain X" overrides history: even a term confirmed earlier is explained again this turn.
+* File names, paths, URLs, commit hashes, session ids and experiment codes (EXP-7, DEV-1K, run-3) are never learned as vocabulary.
 
-Maintain it with `plain_talk_vocab`: `list` / `add` / `remove` / `classify`; you can also edit the JSON directly.
+Maintain it with `plain_talk_vocab`: `list` / `status` / `add` / `explain` / `remove` / `classify`, or with `node dsh/vocab-cli.js status|list|set|remove|which|render`.
+
+An old v1 vocabulary is migrated before the first write: every old entry becomes an observation, the decision layer starts empty (v1 never recorded a real user confirmation), and the original file is kept as `plain-talk-vocab.json.bak-v1.json`. Migration is idempotent.
 
 ## Self-check tool
 
-`plain_talk_check` takes a draft and returns a list of issues:
+`plain_talk_check` takes a draft and returns an advisory list:
 
-* Must fix: back-references, session ids / subagents / tool names, pointer-only citations with no quoted text.
-* Suggested fixes: unexplained codes, over 12 lines / 300 characters, lists over 5, opening pleasantries, closing requests for more work, a Chinese user receiving an all-English reply.
+* Suggestions: back-references, session ids / subagents / tool names, a location with no finding, unexplained codes, opening pleasantries, closing requests for more work, a Chinese user receiving an all-English reply.
+* Never judged: reply length, list count, whether a next step exists, whether a term is "professional", whether a particular "previously" really crosses turns.
 
-The rules section asks the model to call it before sending a completion reply or any reply over 12 lines.
+It does not gate length and it is not the judge. The rules ask for one check before a report or a code/config change, not for short answers.
 
 ## How it works
 

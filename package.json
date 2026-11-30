@@ -33,8 +33,7 @@
     "README.md",
     "README.en.md",
     "CHANGELOG.md",
-    "LICENSE",
-    "test"
+    "LICENSE"
   ],
   "exports": {
     ".": "./dsh/index.js",

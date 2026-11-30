@@ -1,14 +1,19 @@
 // Reply checker for dsh-plain-talk.
 //
-// This is deliberately a checker, not a gate: it reports what a reader would
-// stumble on, with the exact replacement form. The model decides what to keep.
+// Advisory, not a gate. It reports what a reader would stumble on and how to
+// fix it; the model decides what to keep.
 //
-// Three principles learned from real sessions in this workspace:
-//  - Common terms and project names are not errors. Only opaque codes the
-//    reader has never seen (EXP-7, DEV-1K, run-3) need a first-use gloss.
-//  - A pointer is not a citation: `file.py:42` alone sends the reader away.
-//  - Cross-turn wording ("上述", "上一轮") is the main reason a report cannot
-//    be read on its own.
+// What it deliberately does NOT judge: reply length, list count, whether a
+// next step exists, whether a term is professional, and whether "此前" is
+// legitimate. Those are only wrong when the reader genuinely lacks the context,
+// which this checker cannot know.
+//
+// What it does report:
+//  - cross-turn wording that sends the reader to a message they may not have;
+//  - opaque codes the reader has never seen (EXP-7, DEV-1K, run-3);
+//  - pointer-only citations (a file:line with no finding);
+//  - internal plumbing (session ids, tool names) — a warning, because a user
+//    who asked for those details should get them.
 
 const ALLOW = new Set([
   'api', 'json', 'jsonl', 'yaml', 'yml', 'html', 'css', 'http', 'https', 'url', 'uri',
@@ -40,11 +45,14 @@ const BACKREF_EN = [
 const PLUMBING = [
   /\bsession[-_][0-9a-z-]{6,}/i,
   /子代理|子会话|父代理|父会话|\bsubagent\b|\bparent agent\b|report sent to/i,
-  /\b(?:plain_talk_check|run_code|ops_bash|ops_grep|todo_write)\b/,
+  /\b(?:plain_talk_check|plain_talk_vocab|run_code|ops_bash|ops_grep|todo_write)\b/,
 ]
 
 const PREAMBLE = /^(好的|好|当然|没问题|收到|明白|我来|让我|让我先|我们先|首先，我|先看一[下看])/
 const CLOSER = /(需要我|要不要|如果你愿意|希望(这|以上)|随时告诉我|还需要我|要我继续)/
+
+// An explicit gloss right after the code: 是指 / 指的是 / 也就是 / —— / :
+const GLOSS_MARKER = /^\s*(?:是指|指的是|意思是|也就是|即|——|--|:)\s*\S/
 
 const FILE_EXT = 'py|js|mjs|cjs|ts|tsx|json|jsonl|md|ya?ml|toml|sh|ps1|bat|csv|tsv|txt|ipynb|log|html|css|tex|bib|pdf|zip|sql|db|pt|pth|ckpt|npy|npz|parquet|docx|xlsx|pptx'
 
@@ -58,20 +66,28 @@ const IDENT_PATTERNS = [
 ]
 
 export const LIMITS = {
-  boxChars: 300,
-  boxLines: 12,
-  listRun: 5,
-  identifierWarns: 8,
+  // 篇幅与条数默认不设上限：长度不是质量指标（见 test/REPORT.md、ANALYSIS-0.1.11-to-0.1.14.md）。
+  // 需要阈值时，调用 analyze(draft, { limits: { boxChars: n, boxLines: n, listRun: n } })。
+  boxChars: Infinity,
+  boxLines: Infinity,
+  listRun: Infinity,
 }
 
 const cjkCount = (s) => (s.match(/[\u4e00-\u9fff]/g) ?? []).length
 const latinCount = (s) => (s.match(/[A-Za-z]/g) ?? []).length
 const len = (s) => [...s].length
 
-function stripCode(text) {
-  return text
-    .replace(/```[\s\S]*?```/g, ' ')
-    .replace(/`[^`\n]*`/g, ' ')
+/** Drop fenced code blocks: their contents are not prose and not identifiers. */
+function stripFences(text) {
+  return String(text).replace(/```[\s\S]*?```/g, ' ')
+}
+
+/**
+ * Prose view: fenced blocks and inline code both removed. Inline code holds
+ * names, not sentences, so it must not trigger wording rules.
+ */
+function proseOnly(text) {
+  return stripFences(text).replace(/`[^`\n]*`/g, ' ')
 }
 
 export function isCommonTerm(term) {
@@ -80,7 +96,12 @@ export function isCommonTerm(term) {
   return ALLOW.has(text.toLowerCase()) || MODEL_FAMILY.test(text)
 }
 
-export function scanIdentifiers(input) {  const text = stripCode(String(input ?? ''))
+/**
+ * Names in a draft. Inline code IS scanned: `EXP-7` and `rules.js` in backticks
+ * are exactly the names a reader may not know.
+ */
+export function scanIdentifiers(input) {
+  const text = stripFences(String(input ?? ''))
   const found = []
   for (const [kind, re] of IDENT_PATTERNS) {
     re.lastIndex = 0
@@ -113,26 +134,39 @@ function isAllowed(token, known) {
   return false
 }
 
-function explainedAfter(text, end) {
-  const after = text.slice(end, end + 60)
-  const m = /^\s*[（(]([^）)]{4,})[）)]/.exec(after)
-  if (!m) return false
-  return cjkCount(m[1]) >= 3 || latinCount(m[1]) >= 8
+function looksLikeGloss(text) {
+  return cjkCount(text) >= 3 || latinCount(text) >= 8
 }
 
-function knownFrom(text, known) {
-  return { text, known }
+// A name can also be introduced by a preceding clause: "为推理流程增加实例
+// 验证的实验 EXP-7". Require a 的-noun right before the name so that merely
+// mentioning a code is still reported.
+const PREFIX_GLOSS = /的[^\s，。；、]{1,10}\s*$/
+
+/** A gloss can sit before the name as well as after it, and need not be in parentheses. */
+function explainedNear(text, start, end) {
+  const before = text.slice(Math.max(0, start - 32), start)
+  const mBefore = /[（(]([^）)]{4,})[）)]\s*$/.exec(before)
+  if (mBefore && looksLikeGloss(mBefore[1])) return true
+  if (cjkCount(before) >= 4 && PREFIX_GLOSS.test(before)) return true
+
+  const after = text.slice(end, end + 60)
+  const mAfter = /^\s*[（(]([^）)]{4,})[）)]/.exec(after)
+  if (mAfter && looksLikeGloss(mAfter[1])) return true
+  if (GLOSS_MARKER.test(after)) return true
+  return false
 }
 
 /**
  * Analyze one reply draft.
  *
  * @param draft - the reply text the model is about to send.
- * @param options - `knownTokens` (project/user vocabulary) and `language`
+ * @param options - `knownTokens` (confirmed reader vocabulary) and `language`
  *                  (`zh` when the user writes Chinese).
  * @returns issues plus the measurements the README benchmark reports.
  */
 export function analyze(draft, options = {}) {
+  const limits = { ...LIMITS, ...(options.limits ?? {}) }
   const text = String(draft ?? '')
   const known = new Set((options.knownTokens ?? []).map((t) => String(t)))
   const knownLower = new Set([...known].map((t) => t.toLowerCase()))
@@ -141,48 +175,65 @@ export function analyze(draft, options = {}) {
 
   const add = (severity, rule, message, fix) => issues.push({ severity, rule, message, fix })
 
-  const narrative = stripCode(text)
+  const narrative = proseOnly(text)
 
-  // 1. Cross-turn wording.
+  // 1. Cross-turn wording. A warning: it is only wrong when the referent is not
+  // in this reply, which the checker cannot decide.
   const backrefs = [
     ...BACKREF_ZH.filter((w) => narrative.includes(w)),
     ...BACKREF_EN.filter((w) => narrative.toLowerCase().includes(w)),
   ]
   if (backrefs.length) {
-    add('error', 'backref', `出现回指词：${backrefs.slice(0, 5).join('、')}。`, '把指代的东西重新写一遍，读者没有前文可翻。')
+    add(
+      'warn',
+      'backref',
+      `出现可能依赖前文说法：${backrefs.slice(0, 5).join('、')}。`,
+      '如果指的是本轮回复里已经说明过的内容，可以保留；否则把指代的东西写出来。',
+    )
   }
 
-  // 2. Internal plumbing.
+  // 2. Internal plumbing. A warning: a user who asked for the session id,
+  // commit hash or tool list should get it verbatim.
   const plumbing = PLUMBING.find((re) => re.test(narrative))
   if (plumbing) {
-    add('error', 'internal', '出现会话号、子代理或工具名等内部信息。', '删掉；只写用户能看见的对象。')
+    add(
+      'warn',
+      'internal',
+      '出现会话号、子代理或工具名等内部信息。',
+      '用户没要求就删掉；用户明确要看会话号、提交号或工具调用情况时，照给。',
+    )
   }
 
-  // 3. Pointer-only citations.
+  // 3. Pointer-only citations: a location with no finding.
   const pointers = []
   const pointerRe = new RegExp(`(?:[A-Za-z]:[\\\\/]|/)?[\\w.-]+(?:[\\\\/][\\w.-]+)*\\.(?:${FILE_EXT}):\\d+`, 'gi')
-  pointerRe.lastIndex = 0
-  let pm
-  while ((pm = pointerRe.exec(text))) pointers.push(pm[0])
+  let pointer
+  while ((pointer = pointerRe.exec(text))) pointers.push(pointer[0])
   if (pointers.length) {
-    const unquoted = pointers.filter((pointer) => {
-      const at = text.indexOf(pointer)
-      const window = text.slice(Math.max(0, at - 220), at + pointer.length + 220)
+    const bare = pointers.filter((item) => {
+      const at = text.indexOf(item)
+      const window = text.slice(Math.max(0, at - 260), at + item.length + 260)
       return !/「[^」]{4,}」|"[^"]{4,}"|『[^』]{4,}』|`[^`]{4,}`|```/.test(window)
     })
-    if (unquoted.length) {
-      add('error', 'citation', `只有位置没有原文：${unquoted.slice(0, 3).join('、')}。`, '把那几行原文贴出来，再标位置。')
+    if (bare.length) {
+      add(
+        'warn',
+        'citation',
+        `只给了位置、没给发现：${bare.slice(0, 3).join('、')}。`,
+        '先说那里写了什么、说明什么都行；要贴原文时贴关键那几行。',
+      )
     }
   }
 
   // 4. Unexplained opaque identifiers.
   const seen = new Set()
   const unknown = []
-  for (const token of scanIdentifiers(narrative)) {
+  const scannable = stripFences(text)
+  for (const token of scanIdentifiers(text)) {
     if (seen.has(token.token)) continue
     seen.add(token.token)
     if (isAllowed(token.token, known) || isAllowed(token.token, knownLower)) continue
-    if (explainedAfter(narrative, token.end)) continue
+    if (explainedNear(scannable, token.start, token.end)) continue
     unknown.push(token.token)
   }
   if (unknown.length) {
@@ -190,49 +241,59 @@ export function analyze(draft, options = {}) {
       'warn',
       'identifier',
       `有 ${unknown.length} 个代号没有说明：${unknown.slice(0, 6).join('、')}${unknown.length > 6 ? ' 等' : ''}。`,
-      '第一次出现写成「EXP-7（一句话说明它是什么）」；用户在本对话用过的词和项目名不用解释。',
+      '第一次出现时用一句话说明它是什么；用户已经知道的词不用解释。',
     )
   }
 
-  // 5. Shape.
+  // 5. Optional shape limits. Off by default; a caller may set them.
   const lines = text.split('\n').filter((l) => l.trim())
   const cjk = cjkCount(narrative)
-  if (cjk > LIMITS.boxChars || lines.length > LIMITS.boxLines) {
-    add('warn', 'length', `回复有 ${cjk} 个汉字、${lines.length} 行，超过默认的 ${LIMITS.boxChars} 字 / ${LIMITS.boxLines} 行。`, '删掉读者不决策所需的内容；用户要细节时再展开。')
+  if (limits.boxChars !== Infinity || limits.boxLines !== Infinity) {
+    if (cjk > limits.boxChars || lines.length > limits.boxLines) {
+      add(
+        'warn',
+        'length',
+        `回复有 ${cjk} 个汉字、${lines.length} 行，超过调用方设定的 ${limits.boxChars} 个汉字 / ${limits.boxLines} 行。`,
+        '这是调用方设的阈值，不是表达规则；只在确实该删的时候删。',
+      )
+    }
   }
 
   let run = 0
   let maxRun = 0
   for (const line of text.split('\n')) {
-    if (/^\s*(?:[-*+]|\d+[.)])\s+/.test(line)) { run++; maxRun = Math.max(maxRun, run) } else if (!line.trim()) { run = 0 }
+    if (/^\s*(?:[-*+]|\d+[.)])\s+/.test(line)) {
+      run++
+      maxRun = Math.max(maxRun, run)
+    } else if (!line.trim()) {
+      run = 0
+    }
   }
-  if (maxRun > LIMITS.listRun) {
-    add('warn', 'list', `有一段列表 ${maxRun} 条，超过 5 条。`, '合并或只留最要紧的五条。')
+  if (maxRun > limits.listRun) {
+    add('warn', 'list', `有一段列表 ${maxRun} 条，超过调用方设定的 ${limits.listRun} 条。`, '这是调用方设的阈值，不是表达规则。')
   }
 
   const first = lines[0] ?? ''
   if (PREAMBLE.test(first)) {
     add('warn', 'preamble', `开头是「${first.slice(0, 20)}」，属于寒暄或过程宣告。`, '第一行直接给结论。')
   }
-  const tail = text.slice(-180)
-  const closer = CLOSER.exec(tail)
+  const closer = CLOSER.exec(text.slice(-180))
   if (closer) {
-    add('warn', 'closer', `结尾出现「${closer[0]}」，在征求额外任务。`, '删掉；需要下一步就只给一个具体动作。')
+    add('warn', 'closer', `结尾出现「${closer[0]}」，在征求额外任务。`, '需要下一步就只给一个具体动作；不需要就不用问。')
   }
 
-  // 6. Language mismatch.
+  // 6. Language mismatch, judged against the user's latest message only.
   const total = cjk + latinCount(narrative)
   const cjkRatio = total === 0 ? 0 : cjk / total
   if (language === 'zh' && cjkRatio < 0.2 && latinCount(narrative) > 40) {
     add('warn', 'language', '用户用中文提问，但这条回复几乎全是英文。', '用中文写；命令、路径、报错原文保持原样。')
   }
+
+  // No "missing next step" rule: a finished answer may legitimately have none.
   const hasNext = /下一步|接下来要|接下来请|你可以先|建议你先|Next step/i.test(text)
-  if (!hasNext && (cjk > 200 || lines.length > 10)) {
-    add('warn', 'next', '回复较长，但没有给出一个明确的下一步。', '结尾补一个用户现在就能做的事；没有就写"没有待办"。')
-  }
 
   return {
-    ok: !issues.some((i) => i.severity === 'error'),
+    ok: !issues.some((issue) => issue.severity === 'error'),
     issues,
     stats: {
       chars: text.length,

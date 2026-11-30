@@ -12,10 +12,11 @@ import {
   migrateStore,
   removeDecision,
   renderPromptBlock,
+  saveStore,
   selectTerms,
   setPolicy,
-  getPolicy,
   sanitizeTerm,
+  statusOf,
 } from './vocab-policy.js';
 
 const argv = process.argv.slice(2);
@@ -51,14 +52,6 @@ function loadRaw(file) {
     throw new Error('词库不是合法 JSON：' + file + '（' + e.message + '）');
   }
   return { raw, store: parsed };
-}
-
-function saveStore(file, store) {
-  const tmp = file + '.tmp';
-  const body = JSON.stringify(store, null, 2) + '\n';
-  fs.writeFileSync(tmp, body);
-  fs.renameSync(tmp, file);
-  return body;
 }
 
 function cmdMigrate() {
@@ -147,20 +140,7 @@ function cmdWhich() {
   if (!term) throw new Error('用法：which <term>');
   const { store } = loadRaw(vocabPath());
   const s = migrateStore(store);
-  const t = sanitizeTerm(term);
-  console.log(
-    JSON.stringify(
-      {
-        term: t,
-        safe: Boolean(t),
-        policy: t ? getPolicy(s, t) : null,
-        observation: t ? (s.observations || {})[t] || null : null,
-        pending: t ? (s.pending || {})[t] || null : null,
-      },
-      null,
-      2
-    )
-  );
+  console.log(JSON.stringify(statusOf(s, term), null, 2));
 }
 
 function cmdPending() {
@@ -169,26 +149,20 @@ function cmdPending() {
   const { store } = loadRaw(vocabPath());
   const s = migrateStore(store);
   if (sub === 'list') {
-    const items = Object.entries(s.pending || {});
-    if (!items.length) console.log('（没有待确认的推荐）');
-    for (const [k, v] of items.sort((a, b) => a[0].localeCompare(b[0]))) console.log(k + '  # ' + (v && v.why ? v.why : ''));
-    return;
-  }
-  if (sub === 'accept' || sub === 'reject') {
-    if (!term) throw new Error('用法：pending ' + sub + ' <term> --policy ...');
-    const next = migrateStore(store);
-    if (sub === 'reject') delete next.pending[term];
-    else {
-      const policy = opt('policy');
-      if (!policy) throw new Error('accept 必须指定 --policy（推荐不等于决定）');
-      setPolicy(next, term, policy, opt('note'));
-      delete next.pending[term];
+    const sessions = Object.entries(s.pending || {}).filter(([, list]) => list.length);
+    if (!sessions.length) console.log('（没有本轮待解释的词）');
+    for (const [sessionId, list] of sessions.sort((a, b) => a[0].localeCompare(b[0]))) {
+      console.log(sessionId + '  # ' + list.map((item) => item.term).join('、'));
     }
-    saveStore(vocabPath(), next);
-    console.log(JSON.stringify({ term, action: sub }, null, 2));
     return;
   }
-  throw new Error('用法：pending [list|accept <term> --policy ...|reject <term>]');
+  if (sub === 'clear') {
+    s.pending = {};
+    saveStore(vocabPath(), s);
+    console.log(JSON.stringify({ action: 'clear', session: term || '*' }, null, 2));
+    return;
+  }
+  throw new Error('用法：pending [list|clear [sessionId]]（待解释的词不会自动变成已知）');
 }
 
 function cmdRender() {
@@ -223,7 +197,7 @@ const USAGE = `用法：node dsh/vocab-cli.js <command>
   set <term> --policy P [--note]  新增/修改确认
   remove <term>                   删除确认
   which <term>                    看某个词为什么生效/不生效
-  pending [list|accept <term> --policy P|reject <term>]
+  pending [list|clear]            看/清空本轮待解释的词（不会变成已知）
   render --task "..." [--limit N] [--budget N] [--explain a,b]
   （所有命令都支持 --file <path> 指定词库文件）`;
 

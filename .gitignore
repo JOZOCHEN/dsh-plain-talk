@@ -60,3 +60,9 @@ experiments/live-v3/final-ab/task/
 experiments/live-v3/final-ab/blind/
 experiments/live-v3/final-ab/metrics.json
 experiments/live-v3/final-ab/npm-test.txt
+# 真实验证产物：含用户真实词汇库与真实会话记录，只留本机
+experiments/live-verify/backup*.json
+experiments/live-verify/*.jsonl
+experiments/live-verify/*.result.json
+experiments/live-verify/*.stdout.txt
+experiments/live-verify/work/
