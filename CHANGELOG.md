@@ -1,3 +1,11 @@
+## 0.1.17
+
+### 产物判定的通用规则
+
+- 不再靠逐个补扩展名：以 `.<2-6 位小写字母>` 结尾且主干含下划线、连字符或数字的，一律按文件名处理。
+- 补入 jsonl、ndjson、tsv、parquet、ipynb、lockb 等数据文件扩展名。
+- 实测：`predictions.jsonl`、`session.v4.jsonl`、`metrics.json`、`run_benchmark.py`、`src/index.ts` 全部拒绝；`Docker`、`幂等性`、`GPT-4`、`IRF6` 全部通过。
+- 真实词库再次清理 2 条探测期间写入的 `.jsonl` 记录。
 ## 0.1.16
 
 ### 授权边界与任务产物

@@ -68,6 +68,12 @@ const ARTIFACT_EXTENSIONS = new Set([
   'rb', 'php', 'sh', 'ps1', 'bat', 'cmd', 'sql', 'html', 'css', 'scss', 'vue',
   'svelte', 'lock', 'zip', 'tar', 'gz', 'tgz', 'png', 'jpg', 'jpeg', 'gif', 'svg',
   'pdf', 'xlsx', 'docx', 'csv', 'xml', 'env', 'map', 'wasm', 'exe', 'dll', 'so',
+  'jsonl',
+  'ndjson',
+  'tsv',
+  'parquet',
+  'ipynb',
+  'lockb',
 ])
 
 function looksLikeArtifact(text) {
