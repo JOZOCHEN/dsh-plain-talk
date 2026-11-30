@@ -94,6 +94,7 @@ Restart DSH after installing.
 - Examples, quotations, code snippets and terms merely used in a task are not confirmations.
 - "Explain X" applies to this turn only; it never flips the long-term preference. Say "always explain X from now on" for that.
 - No guessing: "I think", "probably" and inferred seniority are not confirmations.
+- File names, paths, URLs, session ids, UUIDs and date stamps are never vocabulary, even when the same sentence says "I know this": they are task artifacts, not terms you will keep meeting.
 - Category preferences accept project names only. Requests like "plainly explain computer-science concepts" are rejected with a stated reason.
 
 **Switch semantics:** when the toggle is off the plugin injects nothing, records no observations and changes no long-term settings — including the current turn's one-off explain requests. Explicit tool calls you issue still work, because they are your own instruction.
@@ -109,7 +110,9 @@ Entry points: tool `plain_talk_vocab` and CLI `node dsh/vocab-cli.js status|list
 - `pending` is turn-scoped and dropped.
 - Migration is idempotent. The legacy shared file `$DSH_HOME/plain-talk-vocab.json` is no longer copied into a profile automatically; run `node dsh/vocab-cli.js migrate` under the target profile if you want it.
 
-**Not verified yet:** per-profile data isolation after a DSH restart, and concurrency in a real multi-process GUI. Only file-level and simulated-context checks exist so far.
+**Verified:** authorization boundaries (code blocks, quotations, third-person retellings, cross-turn), artifact rejection, migration and rollback, concurrent writes under a lock, host contract (prompt section ordering, tool output declarations), standalone loading of the packaged artifact, and injection cost bounds.
+
+**Not verified:** whether toggling the switch in the real GUI changes injection on the next turn, and the actual effect on model replies once injection applies. Both have only simulated-context and file-level evidence.
 
 ## Self-check tool
 
