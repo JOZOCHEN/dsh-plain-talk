@@ -1,6 +1,6 @@
 {
   "name": "dsh-plain-talk",
-  "version": "0.1.19",
+  "version": "0.1.20",
   "description": "Composer toggle that shapes replies: conclusion first, inline quotes, no cross-turn references",
   "scripts": {
     "test": "node test/run-all.mjs"

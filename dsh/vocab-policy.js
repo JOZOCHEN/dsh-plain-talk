@@ -492,6 +492,11 @@ function cleanTerm(value) {
   if (!isSafeTerm(term)) return ''
   if (STOP_TERMS.has(term.toLowerCase())) return ''
   if (/^(?:什么|啥|如何|怎么|为什么|意思|东西|概念|那个|这个|一个)$/.test(term)) return ''
+  // strip question tails: X是什么 / X是啥 / X什么意思
+  term = term.replace(/(?:\u662f\u4ec0\u4e48|\u662f\u5565|\u4ec0\u4e48\u610f\u601d|\u662f\u505a\u4ec0\u4e48|\u5e72\u4ec0\u4e48\u7528\u7684|\u662f\u5e72\u4ec0\u4e48\u7684)$/, '')
+  // prose fragments carrying verbs or modal particles are not terms
+  if (/(?:\u8981\u6ce8\u610f|\u6ce8\u610f|\u9700\u8981|\u600e\u4e48|\u5982\u4f55|\u8981\u4e0d\u8981|\u80fd\u4e0d\u80fd|\u591a\u4e45|\u591a\u5c11|\u533a\u522b|\u5bf9\u6bd4|\u6bd4\u8f83)/.test(term)) return ''
+  if (/(?:\u4e86|\u5427|\u5462|\u5417|\u554a|\u561b|\u54e6|\u5440|\u4e9b)$/.test(term)) return ''
   return term
 }
 

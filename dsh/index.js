@@ -281,7 +281,7 @@ export function apply(ctx, config = {}) {
 
   ctx.effect(() => ctx.tools.register({
     name: 'plain_talk_vocab',
-    description: '查看或修改术语清单。' + ACTION_HINT,
+    description: '维护读者术语清单，并回答某个词当前是否免解释。'      + ' 当用户在本轮明确说"这个词我懂 / 不用解释 / 我了解"时，用 action=add 记下该词；'      + ' 当用户说"以后每次都解释 X"时，用 action=explain；'      + ' 用户问"这个词现在是什么状态"时用 action=status。'      + ' 用户没有明确表态时不要调用，本工具不会替你推断。'      + ACTION_HINT,
     parameters: {
       type: 'object',
       properties: {
