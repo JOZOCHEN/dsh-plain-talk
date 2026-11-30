@@ -144,15 +144,21 @@ function looksLikeGloss(text) {
 const PREFIX_GLOSS = /的[^\s，。；、]{1,10}\s*$/
 
 /** A gloss can sit before the name as well as after it, and need not be in parentheses. */
+function isCjkGloss(value) {
+  const body = String(value || "")
+  if (cjkCount(body) < 4) return false
+  return !/[<>{}\[\]$;]|=>|::|\(\)/.test(body)
+}
+
 function explainedNear(text, start, end) {
   const before = text.slice(Math.max(0, start - 32), start)
   const mBefore = /[（(]([^）)]{4,})[）)]\s*$/.exec(before)
   if (mBefore && looksLikeGloss(mBefore[1])) return true
   if (cjkCount(before) >= 4 && PREFIX_GLOSS.test(before)) return true
 
-  const after = text.slice(end, end + 60)
+  const after = text.slice(end, end + 60).replace(/^[`"'”」』）)\]]+/, "")
   const mAfter = /^\s*[（(]([^）)]{4,})[）)]/.exec(after)
-  if (mAfter && looksLikeGloss(mAfter[1])) return true
+  if (mAfter && (looksLikeGloss(mAfter[1]) || isCjkGloss(mAfter[1]))) return true
   if (GLOSS_MARKER.test(after)) return true
   return false
 }
@@ -213,7 +219,13 @@ export function analyze(draft, options = {}) {
     const bare = pointers.filter((item) => {
       const at = text.indexOf(item)
       const window = text.slice(Math.max(0, at - 260), at + item.length + 260)
-      return !/「[^」]{4,}」|"[^"]{4,}"|『[^』]{4,}』|`[^`]{4,}`|```/.test(window)
+      const lineStart = text.lastIndexOf('\n', at) + 1
+      const lineEndRaw = text.indexOf('\n', at + item.length)
+      const lineEnd = lineEndRaw < 0 ? text.length : lineEndRaw
+      const line = text.slice(lineStart, lineEnd)
+      const sentence = line
+      if (/(发现|原因|报错|错误|异常|结果|根因|日志|堆栈|表现为|是因为|error|exception|traceback|panic)/i.test(sentence)) return false
+      return !/「[^」]{4,}」|"[^"]{4,}"|『[^』]{4,}』|```/.test(window)
     })
     if (bare.length) {
       add(

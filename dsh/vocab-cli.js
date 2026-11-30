@@ -1,226 +1,196 @@
-#!/usr/bin/env node
-// 个人词汇库命令入口（离线可用，不依赖宿主）
-// 用法：node dsh/vocab-cli.js <command> [...]
-import fs from 'node:fs';
-import path from 'node:path';
-import os from 'node:os';
+// 维护命令行：直接读写词库文件，不经过 agent。
+import fs from 'node:fs'
 import {
-  POLICIES,
-  emptyStore,
+  STORE_VERSION,
+  clearPolicy,
+  detectExplainRequest,
   estimateTokens,
-  listDecisions,
-  migrateStore,
-  removeDecision,
+  findDecisionKey,
+  readStore,
   renderPromptBlock,
-  saveStore,
   selectTerms,
   setPolicy,
-  sanitizeTerm,
-  statusOf,
-  resolveVocabPath,
-} from './vocab-policy.js';
+  updateStore,
+  vocabPath,
+} from './vocab-policy.js'
 
-const argv = process.argv.slice(2);
-const opt = (name, fallback = '') => {
-  const i = argv.indexOf('--' + name);
-  return i >= 0 && argv[i + 1] && !argv[i + 1].startsWith('--') ? argv[i + 1] : fallback;
-};
-const flag = (name) => argv.includes('--' + name);
-const positional = argv.filter((a, i) => !a.startsWith('--') && !(i > 0 && argv[i - 1].startsWith('--')));
+const USAGE = [
+  '用法：node dsh/vocab-cli.js <command>',
+  '',
+  '  status                      看词库概况',
+  '  migrate                     旧格式迁到 v' + STORE_VERSION + '（自动备份，不把观察当确认）',
+  '  list [--policy no-explain|explain]  列出长期设置',
+  '  set <term> --policy no-explain|explain [--note 说明]  写入长期设置',
+  '  remove <term>               删除长期设置',
+  '  which <term>                看某个词为什么生效/不生效',
+  '  pending [list|clear]        看/清空各会话的待解释记录',
+  '  render --task "..." [--budget 220] [--explain a,b]  预览注入内容',
+  '',
+].join('\n')
 
-function vocabPath() {
-  const explicit = opt('file');
-  if (explicit) return path.resolve(explicit);
-  const home = process.env.DSH_HOME || path.join(os.homedir(), '.dsh');
-  return resolveVocabPath({ home });
-}
-
-function backup(file, payload) {
-  const dir = path.dirname(file);
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-  const dest = path.join(dir, 'vocab-backup-' + stamp + '.json');
-  fs.writeFileSync(dest, payload);
-  return dest;
-}
-
-function loadRaw(file) {
-  if (!fs.existsSync(file)) return { raw: null, store: emptyStore() };
-  const raw = fs.readFileSync(file, 'utf8');
-  let parsed;
-  try {
-    parsed = JSON.parse(raw);
-  } catch (e) {
-    throw new Error('词库不是合法 JSON：' + file + '（' + e.message + '）');
+const argv = process.argv.slice(2)
+const positional = []
+const flags = {}
+for (let i = 0; i < argv.length; i += 1) {
+  const item = argv[i]
+  if (item.startsWith('--')) {
+    const name = item.slice(2)
+    const value = argv[i + 1] && !argv[i + 1].startsWith('--') ? argv[++i] : 'true'
+    flags[name] = value
+  } else {
+    positional.push(item)
   }
-  return { raw, store: parsed };
+}
+
+const out = (value) => process.stdout.write((typeof value === 'string' ? value : JSON.stringify(value, null, 2)) + '\n')
+
+function cmdStatus() {
+  const file = vocabPath()
+  const exists = fs.existsSync(file)
+  let version = null
+  let corrupt = null
+  if (exists) {
+    try { version = JSON.parse(fs.readFileSync(file, 'utf8')).version } catch (error) { corrupt = error.message }
+  }
+  const store = readStore(file)
+  const byPolicy = { 'no-explain': 0, explain: 0 }
+  for (const entry of Object.values(store.decisions)) if (byPolicy[entry.policy] !== undefined) byPolicy[entry.policy] += 1
+  out({
+    file,
+    exists,
+    onDiskVersion: version,
+    storeVersion: store.version,
+    corrupt,
+    decisions: byPolicy,
+    observations: Object.keys(store.observations).length,
+    pendingSessions: Object.keys(store.pending).length,
+    preferences: store.preferences,
+  })
 }
 
 function cmdMigrate() {
-  const file = vocabPath();
-  const { raw, store } = loadRaw(file);
-  const migrated = migrateStore(store);
-  let backupPath = null;
-  if (raw !== null) backupPath = backup(file, raw);
-  saveStore(file, migrated);
-  const v1Terms = Object.keys(store.terms || {}).length;
-  console.log(
-    JSON.stringify(
-      {
-        file,
-        backup: backupPath,
-        fromVersion: store.version || 1,
-        toVersion: migrated.version,
-        movedToObservations: v1Terms,
-        decisions: Object.keys(migrated.decisions).length,
-        pending: Object.keys(migrated.pending).length,
-      },
-      null,
-      2
-    )
-  );
-}
-
-function withStore(mutate) {
-  const file = vocabPath();
-  const { store } = loadRaw(file);
-  const next = migrateStore(store);
-  const result = mutate(next, file);
-  saveStore(file, next);
-  return result;
-}
-
-function cmdStatus() {
-  const file = vocabPath();
-  const { store } = loadRaw(file);
-  const s = migrateStore(store);
-  console.log(
-    JSON.stringify(
-      {
-        file,
-        exists: fs.existsSync(file),
-        version: s.version,
-        observations: Object.keys(s.observations || {}).length,
-        decisions: Object.keys(s.decisions || {}).length,
-        noExplain: listDecisions(s, 'no-explain').length,
-        explain: listDecisions(s, 'explain').length,
-        pending: Object.keys(s.pending || {}).length,
-      },
-      null,
-      2
-    )
-  );
+  const file = vocabPath()
+  if (!fs.existsSync(file)) return out({ file, migrated: false, reason: '词库不存在' })
+  const before = JSON.parse(fs.readFileSync(file, 'utf8'))
+  const store = updateStore(file, (current) => current)
+  out({
+    file,
+    fromVersion: before.version,
+    toVersion: store.version,
+    backup: file + '.bak-v1.json',
+    decisions: Object.keys(store.decisions).length,
+    observations: Object.keys(store.observations).length,
+  })
 }
 
 function cmdList() {
-  const policy = opt('policy');
-  if (policy && !POLICIES.includes(policy)) throw new Error('--policy 只能是 ' + POLICIES.join(' / '));
-  const { store } = loadRaw(vocabPath());
-  const s = migrateStore(store);
-  for (const d of listDecisions(s, policy || undefined)) console.log(d.policy.padEnd(11) + d.term + (d.note ? '  # ' + d.note : ''));
-  if (!listDecisions(s, policy || undefined).length) console.log('（还没有确认过的词）');
+  const store = readStore(vocabPath())
+  const want = flags.policy
+  const rows = Object.entries(store.decisions)
+    .filter(([, entry]) => !want || entry.policy === want)
+    .map(([term, entry]) => ({ term, policy: entry.policy, source: entry.source, decidedAt: new Date(entry.decidedAt).toISOString(), note: entry.note }))
+  if (!rows.length) return out('（空）')
+  out(rows)
+}
+
+function pickTerm() {
+  const term = positional[1]
+  if (!term) throw new Error('需要一个术语')
+  return term
 }
 
 function cmdSet() {
-  const term = positional[1];
-  const policy = opt('policy');
-  if (!term) throw new Error('用法：set <term> --policy no-explain|explain [--note ...]');
-  if (!policy) throw new Error('必须指定 --policy');
-  const r = withStore((s) => setPolicy(s, term, policy, opt('note')));
-  console.log(JSON.stringify({ term: sanitizeTerm(term), ...r }, null, 2));
+  const term = pickTerm()
+  const policy = flags.policy
+  if (!['no-explain', 'explain'].includes(policy)) throw new Error('--policy 只能是 no-explain 或 explain')
+  const store = updateStore(vocabPath(), (current) => {
+    setPolicy(current, term, policy, flags.note === 'true' ? undefined : flags.note)
+    return current
+  })
+  out({ ok: true, term, decision: store.decisions[findDecisionKey(store, term)] })
 }
 
 function cmdRemove() {
-  const term = positional[1];
-  if (!term) throw new Error('用法：remove <term>');
-  const removed = withStore((s) => removeDecision(s, term));
-  console.log(JSON.stringify({ term, removed }, null, 2));
+  const term = pickTerm()
+  let removed = false
+  const store = updateStore(vocabPath(), (current) => {
+    removed = clearPolicy(current, term)
+    return current
+  })
+  out({ ok: removed, term, remaining: Object.keys(store.decisions).length })
 }
 
 function cmdWhich() {
-  const term = positional[1];
-  if (!term) throw new Error('用法：which <term>');
-  const { store } = loadRaw(vocabPath());
-  const s = migrateStore(store);
-  console.log(JSON.stringify(statusOf(s, term), null, 2));
+  const term = pickTerm()
+  const store = readStore(vocabPath())
+  const key = findDecisionKey(store, term)
+  const observation = Object.keys(store.observations).find((name) => name.toLowerCase() === term.toLowerCase())
+  const pending = Object.entries(store.pending).filter(([, entry]) => entry.terms.some((name) => name.toLowerCase() === term.toLowerCase()))
+  out({
+    term,
+    decision: key ? { as: key, ...store.decisions[key] } : null,
+    observation: observation ? store.observations[observation] : null,
+    pendingSessions: pending.map(([sessionId, entry]) => ({ sessionId, turn: entry.turn })),
+    effective: key ? store.decisions[key].policy : 'none',
+  })
 }
 
 function cmdPending() {
-  const sub = positional[1] || 'list';
-  const term = positional[2];
-  const { store } = loadRaw(vocabPath());
-  const s = migrateStore(store);
-  if (sub === 'list') {
-    const sessions = Object.entries(s.pending || {}).filter(([, list]) => list.length);
-    if (!sessions.length) console.log('（没有本轮待解释的词）');
-    for (const [sessionId, list] of sessions.sort((a, b) => a[0].localeCompare(b[0]))) {
-      console.log(sessionId + '  # ' + list.map((item) => item.term).join('、'));
-    }
-    return;
-  }
+  const sub = positional[1] ?? 'list'
+  if (sub === 'list') return out(readStore(vocabPath()).pending)
   if (sub === 'clear') {
-    s.pending = {};
-    saveStore(vocabPath(), s);
-    console.log(JSON.stringify({ action: 'clear', session: term || '*' }, null, 2));
-    return;
+    updateStore(vocabPath(), (store) => { store.pending = {}; return store })
+    return out({ ok: true, cleared: true })
   }
-  throw new Error('用法：pending [list|clear [sessionId]]（待解释的词不会自动变成已知）');
+  throw new Error('pending 只支持 list 或 clear')
 }
 
 function cmdRender() {
-  const task = opt('task');
-  const limit = Number(opt('limit', '0')) || undefined;
-  const budget = Number(opt('budget', '0')) || undefined;
-  const overrides = (opt('explain') || '').split(',').map((x) => x.trim()).filter(Boolean);
-  const { store } = loadRaw(vocabPath());
-  const s = migrateStore(store);
-  const sel = selectTerms(s, { taskText: task, limit, tokenBudget: budget, explainOverride: overrides });
-  const block = renderPromptBlock(sel);
-  console.log(
-    JSON.stringify(
-      {
-        tokenEstimate: sel.tokenEstimate,
-        considered: sel.considered,
-        noExplain: sel.noExplain.map((x) => x.term),
-        explain: sel.explain.map((x) => x.term),
-        block,
-        blockTokens: estimateTokens(block),
-      },
-      null,
-      2
-    )
-  );
+  const task = flags.task
+  if (!task || task === 'true') throw new Error('需要 --task "用户这句话"')
+  const budget = Number(flags.budget) > 0 ? Number(flags.budget) : undefined
+  const explain = flags.explain && flags.explain !== 'true' ? flags.explain.split(',').map((s) => s.trim()).filter(Boolean) : []
+  const store = readStore(vocabPath())
+  const selection = selectTerms(store, { taskText: task, pending: explain, tokenBudget: budget })
+  const block = renderPromptBlock(selection)
+  out({
+    explain: selection.explain,
+    known: selection.known,
+    unknown: selection.unknown,
+    requested: detectExplainRequest(task),
+    budget: selection.tokenBudget,
+    blockTokens: estimateTokens(block),
+    overBudget: selection.overBudget,
+    block,
+  })
 }
 
-const USAGE = `用法：node dsh/vocab-cli.js <command>
-  status                          看当前词库概况
-  migrate                         旧格式迁到两层结构（自动备份）
-  list [--policy P]               列出确认过的词
-  set <term> --policy P [--note]  新增/修改确认
-  remove <term>                   删除确认
-  which <term>                    看某个词为什么生效/不生效
-  pending [list|clear]            看/清空本轮待解释的词（不会变成已知）
-  render --task "..." [--limit N] [--budget N] [--explain a,b]
-  （所有命令都支持 --file <path> 指定词库文件）`;
-
-const CMD = { status: cmdStatus, migrate: cmdMigrate, list: cmdList, set: cmdSet, remove: cmdRemove, which: cmdWhich, pending: cmdPending, render: cmdRender };
+const CMD = {
+  status: cmdStatus,
+  migrate: cmdMigrate,
+  list: cmdList,
+  set: cmdSet,
+  remove: cmdRemove,
+  which: cmdWhich,
+  pending: cmdPending,
+  render: cmdRender,
+}
 
 function main() {
-  const cmd = positional[0];
-  if (!cmd || cmd === 'help' || flag('help')) {
-    console.log(USAGE);
-    return;
+  const cmd = positional[0]
+  if (!cmd || cmd === 'help' || flags.help) {
+    process.stdout.write(USAGE)
+    return
   }
-  const fn = CMD[cmd];
+  const fn = CMD[cmd]
   if (!fn) {
-    console.error('未知命令：' + cmd + '\n' + USAGE);
-    process.exit(2);
+    process.stderr.write('未知命令：' + cmd + '\n' + USAGE)
+    process.exit(2)
   }
-  fn();
+  fn()
 }
 
-try {
-  main();
-} catch (e) {
-  console.error('错误：' + e.message);
-  process.exit(1);
+try { main() } catch (error) {
+  process.stderr.write('错误：' + String(error?.message ?? error) + '\n')
+  process.exit(1)
 }

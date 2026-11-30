@@ -1,728 +1,503 @@
-// dsh-plain-talk — host half.
-//
-// Four jobs:
-//  - one persisted switch per Session (`$DSH_HOME/plain-talk.json`) that the
-//    composer button flips over the loopback state route;
-//  - one system-prompt section whose text appears only while that Session's
-//    switch is on;
-//  - one reader vocabulary (`$DSH_HOME/plain-talk-vocab.json`) shared by every
-//    Session: observations never change wording, only explicit confirmations do;
-//  - two optional tools: a reply self-check and vocabulary maintenance.
-//
-// Research requests are still two-phase, but the second phase is now an
-// explanation, not a confirmation: "调研 X" marks X as needing a gloss for this
-// Session, and the mark is cleared when the turn ends. It is never promoted to
-// "the user knows X".
-//
-// The plugin writes no session events: switches and vocabulary are sidecar
-// files, and the prompt sections are derived state.
-
-import { readFileSync, mkdirSync, renameSync, writeFileSync } from 'node:fs'
-import { homedir } from 'node:os'
-import { dirname, join } from 'node:path'
-import { RULES } from './rules.js'
+// 插件入口：会话开关、事件记录、系统提示注入、术语库工具、浏览器状态路由。
+import fs from 'node:fs'
+import path from 'node:path'
 import { analyze } from './check.js'
-import { CATEGORIES, researchTargets } from './vocab.js'
+import { RULES } from './rules.js'
 import { resolvePrompt } from './styles.js'
 import {
-  authorizePreference,
+  authorizeCategory,
+  authorizeClassify,
+  authorizeExplainPolicy,
+  authorizeRevoke,
   authorizeUserConfirmation,
   clearPending,
-  clearPreference,
+  clearPolicy,
   detectExplainRequest,
-  isAutoLearnable,
-  listDecisions,
-  listPreferences,
-  markPending,
-  pendingFor,
+  extractObservedTerms,
+  findDecisionKey,
+  getPending,
+  isSafeTerm,
   readStore,
-  recordObservation,
-  removeDecision,
+  recordObservations,
   renderPromptBlock,
-  resolveVocabPath,
-  sanitizeTerm,
   selectTerms,
-  setObservationCategory,
+  setCategoryPolicy,
+  setPending,
   setPolicy,
-  setPreference,
-  statusOf,
+  termKey,
   updateStore,
+  vocabPath,
 } from './vocab-policy.js'
 
 export const name = 'plain-talk'
 
-// systemPrompt and tools are required; webServer is reached through ctx.inject
-// so the plugin still mounts in profiles without the Web surface.
+// systemPrompt / tools 是必需服务；webServer 通过 ctx.inject 动态获取，
+// 没有 Web 表面的 profile 也能挂载。
 export const inject = ['systemPrompt', 'tools']
 
-const SECTION_NAME = 'plain-talk'
-// After the persona (0) and next to the other reply-style sections, before
-// tool guidance (100+).
-const SECTION_ORDER = 55
-
 const ROUTE_STATE = '/plain-talk/state'
-const MAX_BODY = 8 * 1024
-const MAX_SESSIONS = 256
-const MAX_RECENT_TEXTS = 4
-const MAX_RECENT_TEXT_CHARS = 4000
+const ALLOWED_CATEGORIES = ['common', 'domain', 'project', 'unclassified']
+const ACTION_HINT = '支持的动作：list、status、add、explain、remove、classify、preference、context'
 
-/** New Sessions start off; one click turns the mode on and records that choice.
- *  PLAIN_TALK_DEFAULT=on makes unseen Sessions start on. */
-const DEFAULT_ON = String(process.env.PLAIN_TALK_DEFAULT ?? 'off').toLowerCase() === 'on'
+// 运行时注入的通知不是用户写的话，既不能当作用户语言，也不能进词汇统计。
+const NOT_USER_TEXT = /^(?:Time sampled|Elapsed since|Current runtime context|Current working directory|Browser time zone|<system-reminder>)/i
 
-// Runtime notices the user did not write: never user language, never vocabulary.
-const NOT_USER_TEXT = /^(?:Time sampled|Elapsed since|Current runtime context|Current working directory|<system-reminder>)/i
+// ---------- 会话状态文件 ----------
 
-const TERM_TOKEN = /[\p{L}\p{N}][\p{L}\p{N}._+-]*/gu
-const HAN = /[\u4e00-\u9fff]/u
-
-function dshHome() {
-  return process.env.DSH_HOME && process.env.DSH_HOME.length > 0
-    ? process.env.DSH_HOME
-    : join(homedir(), '.dsh')
+function profileDir() {
+  const home = process.env.DSH_HOME ?? path.join(process.env.USERPROFILE ?? process.env.HOME ?? '.', '.dsh')
+  const inside = (dir) => {
+    if (!dir) return null
+    const resolved = path.resolve(dir)
+    return resolved === path.resolve(home) || resolved.startsWith(path.resolve(home) + path.sep) ? resolved : null
+  }
+  const injected = inside(process.env.DSH_PROFILE_DIR)
+  if (injected) return injected
+  const profile = process.env.DSH_PROFILE
+  return profile ? path.join(home, 'profiles', profile) : null
 }
 
 function statePath() {
-  return join(dshHome(), 'plain-talk.json')
+  const dir = profileDir()
+  const home = process.env.DSH_HOME ?? path.join(process.env.USERPROFILE ?? process.env.HOME ?? '.', '.dsh')
+  return dir ? path.join(dir, 'plain-talk.json') : path.join(home, 'plain-talk.json')
 }
 
-function emptyState() {
-  return { version: 1, sessions: {} }
+function legacyStatePath() {
+  const home = process.env.DSH_HOME ?? path.join(process.env.USERPROFILE ?? process.env.HOME ?? '.', '.dsh')
+  return path.join(home, 'plain-talk.json')
+}
+
+function readJson(file) {
+  try {
+    const data = JSON.parse(fs.readFileSync(file, 'utf8'))
+    if (data && typeof data === 'object' && data.sessions && typeof data.sessions === 'object') return data.sessions
+  } catch { /* 缺失或损坏按空处理 */ }
+  return null
 }
 
 function readState() {
-  try {
-    const parsed = JSON.parse(readFileSync(statePath(), 'utf8'))
-    const raw = parsed && typeof parsed === 'object' && parsed.sessions && typeof parsed.sessions === 'object' ? parsed.sessions : {}
-    const sessions = {}
-    for (const [id, value] of Object.entries(raw)) {
-      if (typeof id === 'string' && id.length > 0 && typeof value === 'boolean') sessions[id] = value
+  const own = readJson(statePath()) ?? {}
+  const legacy = statePath() === legacyStatePath() ? null : readJson(legacyStatePath())
+  return { version: 1, sessions: { ...(legacy ?? {}), ...own } }
+}
+
+function writeState(state) {
+  const file = statePath()
+  fs.mkdirSync(path.dirname(file), { recursive: true })
+  const tmp = file + '.' + process.pid + '.tmp'
+  fs.writeFileSync(tmp, JSON.stringify({ version: 1, sessions: state.sessions ?? {} }, null, 2) + '\n')
+  fs.renameSync(tmp, file)
+}
+
+export function apply(ctx, config = {}) {
+  const defaultEnabled = process.env.PLAIN_TALK_DEFAULT
+    ? process.env.PLAIN_TALK_DEFAULT !== 'off'
+    : config.enabled === true
+  const tokenBudget = Number(config.tokenBudget) > 0 ? Number(config.tokenBudget) : undefined
+
+  const sessionEnabled = (sessionId) => {
+    if (!sessionId) return defaultEnabled
+    const entry = readState().sessions[sessionId]
+    if (typeof entry === 'boolean') return entry
+    return typeof entry?.enabled === 'boolean' ? entry.enabled : defaultEnabled
+  }
+  const setSessionEnabled = (sessionId, enabled) => {
+    const state = readState()
+    state.sessions[sessionId] = { enabled: Boolean(enabled), updatedAt: Date.now() }
+    writeState(state)
+    return Boolean(enabled)
+  }
+
+  // 每个会话的当前轮次上下文：只在本进程内，是授权判定的依据。
+  const sessions = new Map()
+  const sessionOf = (session) => {
+    const id = session?.id ?? session?.sessionId ?? session?.agent?.id
+    if (!id) return null
+    let entry = sessions.get(id)
+    if (!entry) {
+      entry = { turn: 0, texts: [], request: '', pending: [] }
+      sessions.set(id, entry)
     }
-    return { version: 1, sessions }
-  } catch {
-    // A missing, unreadable or malformed file reads as "no choices recorded";
-    // DEFAULT_ON then applies, and a broken file can never lock the mode on.
-    return emptyState()
+    return { id, entry }
   }
-}
 
-function sessionEnabled(state, sessionId) {
-  if (typeof sessionId !== 'string' || sessionId.length === 0) return false
-  if (Object.prototype.hasOwnProperty.call(state.sessions, sessionId)) return state.sessions[sessionId] === true
-  return DEFAULT_ON
-}
+  // ---------- 系统提示注入 ----------
 
-function persistJson(file, value) {
-  mkdirSync(dirname(file), { recursive: true })
-  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`
-  writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`, 'utf8')
-  renameSync(tmp, file)
-}
+  // 回复风格本身：按试验分组选择文案，开关关闭时为空。
+  ctx.systemPrompt.section({
+    name: 'plain-talk',
+    order: 55,
+    text(agentCtx) {
+      const agent = agentCtx?.agent ?? agentCtx
+      const id = agent?.id ?? agent?.session?.id
+      if (!id || !sessionEnabled(id)) return ''
+      return resolvePrompt(process.env, RULES).text
+    },
+  })
 
-function setSessionEnabled(state, sessionId, enabled) {
-  if (typeof sessionId !== 'string' || sessionId.length === 0) throw new Error('sessionId is required')
-  const sessions = { ...state.sessions }
-  sessions[sessionId] = enabled === true
-  while (Object.keys(sessions).length > MAX_SESSIONS) {
-    const oldest = Object.keys(sessions)[0]
-    if (oldest === undefined) break
-    delete sessions[oldest]
-  }
-  return { version: 1, sessions }
-}
+  // 本轮相关术语：只在开关打开且有本轮请求时出现。
+  ctx.systemPrompt.section({
+    name: 'plain-talk:vocab',
+    order: 56,
+    text(agentCtx) {
+      const agent = agentCtx?.agent ?? agentCtx
+      const id = agent?.id ?? agent?.session?.id
+      if (!id || !sessionEnabled(id)) return ''
+      const entry = sessions.get(id)
+      const taskText = entry?.request || lastUserRequestFromLog(agent?.session?.log)
+      if (!taskText) return ''
+      const store = readStore(vocabPath())
+      const selection = selectTerms(store, {
+        taskText,
+        pending: entry?.pending?.length ? entry.pending : getPending(store, id),
+        tokenBudget,
+      })
+      return renderPromptBlock(selection)
+    },
+  })
 
-function sessionIdOf(context) {
-  const agent = context === undefined || context === null ? undefined : context.agent
-  if (agent === undefined || agent === null) return undefined
-  const direct = agent.session !== undefined && agent.session !== null ? agent.session.id : undefined
-  if (typeof direct === 'string' && direct.length > 0) return direct
-  if (typeof agent.id === 'string' && agent.id.length > 0) return agent.id
-  return undefined
-}
+  ctx.effect(() => () => { /* 无外部资源需要释放 */ })
 
-/** The Session's directory, when the runtime exposes it. */
-function cwdOf(agent) {
-  try {
-    const session = agent && agent.session
-    const header = session && session.header
-    const value = (header && header.cwd) || (session && session.cwd) || (agent && agent.cwd)
-    return typeof value === 'string' && value.length > 0 ? value : undefined
-  } catch {
-    return undefined
-  }
-}
+  // ---------- 会话事件 ----------
 
-function projectName(cwd) {
-  if (typeof cwd !== 'string' || cwd.length === 0) return undefined
-  const parts = cwd.split(/[\\/]/).filter(Boolean)
-  const last = parts[parts.length - 1]
-  return last && last.length >= 3 ? last : undefined
-}
-
-function textOf(message) {
-  if (!message || !Array.isArray(message.content)) return ''
-  return message.content.filter((b) => b && b.type === 'text' && typeof b.text === 'string').map((b) => b.text).join('\n')
-}
-
-/**
- * The user's own latest words, read from the committed session history.
- *
- * The prompt section is assembled before the step runs, so on the first step of
- * a fresh session the plugin's event listener may not have seen the message
- * yet. Reading the derived history avoids that gap; the in-memory copy stays as
- * a fallback for runtimes that do not expose it.
- */
-function latestUserTextFromSession(agent) {
-  try {
-    const session = agent && agent.session
-    if (!session) return ''
-    const events = Array.isArray(session.log)
-      ? session.log
-      : Array.isArray(session.log?.events)
-        ? session.log.events
-        : Array.isArray(session.eventsSnapshot)
-          ? session.eventsSnapshot
-          : null
-    if (!events) return ''
-    for (let index = events.length - 1; index >= 0; index -= 1) {
-      const event = events[index]
-      if (!event || event.type !== 'user/message') continue
-      const data = event.data || {}
-      const source = data.source
-      if (source && source.kind && source.kind !== 'user') continue
-      const text = textOf(data)
-      if (!text) continue
-      if (NOT_USER_TEXT.test(text.trim())) continue
-      return text
+  ctx.on('session/event', (session, event) => {
+    const found = sessionOf(session)
+    if (!found) return
+    const { id, entry } = found
+    const data = event?.data ?? {}
+    const enabled = sessionEnabled(id)
+    switch (event?.type) {
+      case 'agent/inbox/spliced': {
+        for (const message of data.inserted ?? []) {
+          const kind = message?.source?.kind
+          if (kind && kind !== 'user') continue
+          if (message?.role && message.role !== 'user') continue
+          const text = textOf(message)
+          if (!text || NOT_USER_TEXT.test(text)) continue
+          entry.texts.push(text)
+          entry.request = text
+          // 待解释层：本轮明确问到的词 + 本轮任务里出现的术语（只收拉丁术语，中文短语不进）。
+          entry.pending = [...new Set([...detectExplainRequest(text), ...extractObservedTerms(text)])].filter(isSafeTerm)
+          if (enabled) recordTurn(id, entry.turn, text)
+        }
+        break
+      }
+      case 'turn/start': {
+        entry.turn = Number(data.turn) || entry.turn || 1
+        break
+      }
+      case 'turn/end': {
+        if (enabled) clearPendingFor(id)
+        entry.texts = []
+        entry.request = ''
+        entry.pending = []
+        break
+      }
+      default:
+        break
     }
-  } catch {
-    // Runtimes without a readable session fall back to the in-memory copy.
-  }
-  return ''
-}
+  })
 
-/**
- * Candidate observation terms in one user message.
- * Free Chinese prose is not tokenized into "terms": only ASCII-shaped tokens
- * count, plus whatever the research pattern already picked as a subject.
- */
-function observationCandidates(text, research) {
-  const targets = new Set(research)
-  const out = []
-  for (const match of String(text ?? '').matchAll(TERM_TOKEN)) {
-    const raw = match[0].replace(/[._+-]+$/, '')
-    if (raw.length < 2) continue
-    if (!isAutoLearnable(raw)) continue
-    if (HAN.test(raw) && !targets.has(raw)) continue
-    out.push(raw)
-    if (out.length >= 12) break
-  }
-  return [...new Set(out)]
-}
-
-function isLoopback(req) {
-  const address = req && req.socket ? req.socket.remoteAddress : undefined
-  if (typeof address !== 'string') return false
-  return address === '127.0.0.1' || address === '::1' || address === '::ffff:127.0.0.1'
-}
-
-async function readJson(req) {
-  const chunks = []
-  let size = 0
-  for await (const chunk of req) {
-    size += chunk.length
-    if (size > MAX_BODY) return undefined
-    chunks.push(chunk)
-  }
-  try {
-    const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'))
-    return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : undefined
-  } catch {
-    return undefined
-  }
-}
-
-function sendJson(res, status, body) {
-  res.statusCode = status
-  res.setHeader('content-type', 'application/json; charset=utf-8')
-  res.setHeader('cache-control', 'no-store')
-  res.end(JSON.stringify(body))
-}
-
-const VALID_SESSION_ID = /^[A-Za-z0-9_.:-]{1,200}$/
-
-export function apply(ctx) {
-  let state = readState()
-  const vocabFile = resolveVocabPath({ home: dshHome() })
-  let store = readStore(vocabFile)
-
-  // Per-Session memory. Never persisted, never sent anywhere.
-  const recentText = new Map()
-  const latestText = new Map()
-
-  const rememberUserText = (sessionId, text) => {
-    const value = String(text).slice(0, MAX_RECENT_TEXT_CHARS)
-    const previous = recentText.get(sessionId) ?? []
-    if (previous.length > 0 && previous[previous.length - 1] === value) return false
-    latestText.set(sessionId, value)
-    const list = [...previous, value]
-    while (list.length > MAX_RECENT_TEXTS) list.shift()
-    recentText.set(sessionId, list)
-    while (recentText.size > MAX_SESSIONS) {
-      const oldest = recentText.keys().next().value
-      if (oldest === undefined) break
-      recentText.delete(oldest)
-      latestText.delete(oldest)
-    }
-    return true
-  }
-
-  /** Record one user-authored text: pending research marks, observations, nothing else. */
-  const ingestUserText = (sessionId, text) => {
-    if (!rememberUserText(sessionId, text)) return
-    if (!sessionEnabled(state, sessionId)) return
-    // A research subject may be an experiment code ("调研 EXP-23"): codes are
-    // exactly what must be explained, so they may be pending even though they
-    // are never learned as vocabulary.
-    const research = researchTargets(text).map((term) => sanitizeTerm(term)).filter(Boolean)
-    const pending = research.filter((term) => !pendingFor(store, sessionId).includes(term))
-    const observed = observationCandidates(text, research)
-    if (pending.length === 0 && observed.length === 0) return
-    // Re-read at write time so another window's confirmation is not overwritten.
-    store = updateStore(vocabFile, (fresh) => {
-      for (const term of pending) markPending(fresh, sessionId, term)
-      for (const term of observed) recordObservation(fresh, term, { session: sessionId })
-      return fresh
+  function clearPendingFor(sessionId) {
+    updateStore(vocabPath(), (store) => {
+      clearPending(store, sessionId)
+      return store
     })
   }
 
-  const userTextsFor = (sessionId) => recentText.get(String(sessionId)) ?? []
-
-  // Terms the checker may treat as known: only explicit confirmations, plus the
-  // current project name (the reader is working in it, not being explained it).
-  const knownFor = (sessionId, agent) => {
-    // Read the file: the CLI or another window may have edited it since startup.
-    const current = readStore(vocabFile)
-    const tokens = new Set(listDecisions(current, 'no-explain').map((decision) => decision.term))
-    const project = projectName(cwdOf(agent))
-    if (project) tokens.add(project)
-    return [...tokens]
+  function recordTurn(sessionId, turn, text) {
+    const observed = extractObservedTerms(text)
+    const pending = detectExplainRequest(text).filter(isSafeTerm)
+    updateStore(vocabPath(), (store) => {
+      recordObservations(store, observed)
+      setPending(store, sessionId, turn, pending)
+      return store
+    })
   }
 
-  // 语言判断只看用户最近一条有效请求，不看历史累计比例。
-  const languageFor = (sessionId) => {
-    const text = latestText.get(String(sessionId))
-    if (!text) return 'unknown'
-    const zh = (text.match(/[\u4e00-\u9fff]/g) ?? []).length
-    const latin = (text.match(/[A-Za-z]/g) ?? []).length
-    if (zh + latin === 0) return 'unknown'
-    return zh / (zh + latin) >= 0.3 ? 'zh' : 'en'
-  }
+  // ---------- 浏览器状态路由 ----------
 
-  ctx.effect(() => ctx.on('session/event', (session, event) => {
-    if (!event) return
-    const sessionId = session?.id ?? session?.sessionId
-    if (!sessionId) return
-    const id = String(sessionId)
-
-    // A finished turn means its gloss has been delivered: the pending mark
-    // expires. It never becomes a confirmed "the user knows this".
-    if (event.type === 'turn/end') {
-      if (pendingFor(store, id).length > 0) {
-        store = updateStore(vocabFile, (fresh) => {
-          clearPending(fresh, id)
-          return fresh
-        })
-      }
-      return
-    }
-
-    // The prompt is assembled before the user message reaches the log, so the
-    // inbox splice is the earliest point where this turn's words are readable.
-    if (event.type === 'agent/inbox/spliced') {
-      const inserted = Array.isArray(event.data?.inserted) ? event.data.inserted : []
-      for (const message of inserted) {
-        const source = message?.source
-        if (source && source.kind !== 'user') continue
-        const text = textOf(message)
-        if (!text) continue
-        if (NOT_USER_TEXT.test(text.trim())) continue
-        ingestUserText(id, text)
-      }
-      return
-    }
-
-    if (event.type !== 'user/message') return
-    // Only the human's own words count. Approval notices, runtime reminders and
-    // time-sampled injects are not the user's language.
-    const source = event.data?.source
-    if (source && source.kind !== 'user') return
-    const text = textOf(event.data)
-    if (!text) return
-    if (NOT_USER_TEXT.test(text.trim())) return
-
-    ingestUserText(id, text)
-  }))
-
-  // Prompt section: empty string when the Session's switch is off.
-  ctx.effect(() => ctx.systemPrompt.section({
-    name: SECTION_NAME,
-    order: SECTION_ORDER,
-    text: (context) => {
-      try {
-        const sessionId = sessionIdOf(context)
-        if (!sessionId) return ''
-        return sessionEnabled(state, sessionId) ? resolvePrompt(process.env, RULES).text : ''
-      } catch {
-        return ''
-      }
-    },
-  }))
-
-  // Reader vocabulary: only this turn's relevant confirmed terms, as data.
-  ctx.effect(() => ctx.systemPrompt.section({
-    name: SECTION_NAME + ':vocab',
-    order: SECTION_ORDER + 1,
-    text: (context) => {
-      try {
-        const sessionId = sessionIdOf(context)
-        if (!sessionId) return ''
-        if (!sessionEnabled(state, sessionId)) return ''
-        const id = String(sessionId)
-        const texts = userTextsFor(id)
-        const taskText = latestUserTextFromSession(context?.agent) || (texts.length ? texts[texts.length - 1] : '')
-        const current = readStore(vocabFile)
-        // 类别级偏好是全局设定，没有本轮任务文本时也要生效。
-        if (!taskText && listPreferences(current).length === 0) return ''
-        const overrides = taskText
-          ? [...new Set([...detectExplainRequest(taskText), ...pendingFor(current, id)])]
-          : []
-        const selection = selectTerms(current, {
-          taskText,
-          recentTexts: texts.slice(-3),
-          explainOverride: overrides,
-        })
-        return renderPromptBlock(selection)
-      } catch {
-        return ''
-      }
-    },
-  }))
-
-  // Loopback state route used by the composer button.
   ctx.inject(['webServer'], (scope) => {
     const server = scope.webServer
     if (!server || typeof server.register !== 'function') return
     scope.effect(() => server.register({
-      kind: 'exact',
       path: ROUTE_STATE,
       handler: async (req, res) => {
-        try {
-          if (!isLoopback(req)) return sendJson(res, 403, { ok: false, error: 'loopback only' })
-          const url = new URL(req.url ?? '/', 'http://127.0.0.1')
-          if (req.method === 'GET') {
-            const sessionId = url.searchParams.get('sessionId')
-            if (!sessionId || !VALID_SESSION_ID.test(sessionId)) {
-              return sendJson(res, 400, { ok: false, error: 'sessionId is required' })
-            }
-            return sendJson(res, 200, {
-              ok: true,
-              sessionId,
-              enabled: sessionEnabled(state, sessionId),
-              defaultOn: DEFAULT_ON,
-            })
-          }
-          if (req.method === 'POST') {
-            const body = await readJson(req)
-            if (!body) return sendJson(res, 400, { ok: false, error: 'invalid JSON body' })
-            const sessionId = typeof body.sessionId === 'string' ? body.sessionId : ''
-            if (!VALID_SESSION_ID.test(sessionId)) {
-              return sendJson(res, 400, { ok: false, error: 'sessionId is required' })
-            }
-            if (typeof body.enabled !== 'boolean') {
-              return sendJson(res, 400, { ok: false, error: 'enabled must be a boolean' })
-            }
-            state = setSessionEnabled(state, sessionId, body.enabled)
-            persistJson(statePath(), state)
-            return sendJson(res, 200, { ok: true, sessionId, enabled: body.enabled, defaultOn: DEFAULT_ON })
-          }
-          return sendJson(res, 405, { ok: false, error: 'method not allowed' })
-        } catch (error) {
-          return sendJson(res, 500, { ok: false, error: error?.message ?? 'state route failed' })
+        const remote = req?.socket?.remoteAddress ?? ''
+        const loopback = isLoopbackAddress(req?.socket?.remoteAddress)
+        if (!loopback) return end(res, 403, { ok: false, error: 'loopback only' })
+        if (req.method === 'GET') {
+          const sessionId = readSessionId(req.url)
+          if (!sessionId) return end(res, 400, { ok: false, error: 'sessionId is required' })
+          return end(res, 200, { ok: true, sessionId, enabled: sessionEnabled(sessionId), defaultOn: defaultEnabled })
         }
+        if (req.method === 'POST') {
+          const body = await readBody(req)
+          let payload
+          try { payload = JSON.parse(body || '{}') } catch { return end(res, 400, { ok: false, error: 'invalid json' }) }
+          const sessionId = payload?.sessionId ?? readSessionId(req.url)
+          if (!sessionId) return end(res, 400, { ok: false, error: 'sessionId is required' })
+          if (typeof payload?.enabled !== 'boolean') return end(res, 400, { ok: false, error: 'enabled must be a boolean' })
+          return end(res, 200, { ok: true, sessionId, enabled: setSessionEnabled(sessionId, payload.enabled), defaultOn: defaultEnabled })
+        }
+        return end(res, 405, { ok: false, error: 'method not allowed' })
       },
     }))
   })
 
-  // Optional self-check tool. Advisory: it never blocks sending.
+  // ---------- 工具 ----------
+
   ctx.effect(() => ctx.tools.register({
     name: 'plain_talk_check',
-    description:
-      'Optional self-check of one reply draft. Reports what a reader would stumble on: ' +
-      'cross-turn wording, internal identifiers, pointer-only citations and unexplained codes. ' +
-      'It does not judge whether a reply is good, and length is never an issue. ' +
-      'There is no obligation to call it, and no obligation to obey every suggestion. ' +
-      'All user-facing strings are Chinese.',
+    description: RULES,
     parameters: {
       type: 'object',
       properties: {
-        draft: { type: 'string', description: 'The full reply text you are about to send.' },
+        draft: { type: 'string', description: '即将发送的回复正文' },
       },
       required: ['draft'],
-      additionalProperties: false,
     },
     output: {
-      schema: {
-        type: 'object',
-        properties: {
-          ok: { type: 'boolean' },
-          issues: {
-            type: 'array',
-            items: {
-              type: 'object',
-              properties: {
-                severity: { type: 'string' },
-                rule: { type: 'string' },
-                message: { type: 'string' },
-                fix: { type: 'string' },
-              },
-            },
-          },
-          stats: {
-            type: 'object',
-            properties: {
-              chars: { type: 'number' },
-              cjk: { type: 'number' },
-              lines: { type: 'number' },
-              cjkRatio: { type: 'number' },
-              identifiers: { type: 'number' },
-              backrefs: { type: 'number' },
-              maxListRun: { type: 'number' },
-              hasNext: { type: 'boolean' },
-            },
-          },
-        },
-      },
-      render: (_args, value) => [{ type: 'text', text: renderCheck(value) }],
+      schema: { type: 'object', additionalProperties: true },
+      render: (_args, value) => [{ type: 'text', text: typeof value?.text === 'string' ? value.text : JSON.stringify(value) }],
     },
-    async execute(args, exec) {
-      const draft = typeof args?.draft === 'string' ? args.draft : ''
-      const sessionId = exec?.agent?.id ? String(exec.agent.id) : ''
-      return analyze(draft, {
-        knownTokens: knownFor(sessionId, exec?.agent),
-        language: languageFor(sessionId),
-      })
+    async execute(args, toolCtx) {
+      const id = toolCtx?.agent?.id ?? toolCtx?.agent?.session?.id
+      const known = knownTokensFor(id)
+      const result = analyze(args?.draft ?? '', { language: 'zh', knownTokens: known })
+      return { ok: true, text: formatCheckResult(result), ...result }
     },
   }))
 
-  // Reader vocabulary maintenance.
   ctx.effect(() => ctx.tools.register({
     name: 'plain_talk_vocab',
-    description:
-      'Maintain what this reader already knows. Actions: list, status, add, explain, remove, classify. ' +
-      'add marks terms as "the user confirmed they know it" and is refused unless the real user message said so. ' +
-      'explain marks terms as "always give a short gloss". remove deletes one confirmation. ' +
-      'Maintain what this reader already knows. Actions: list, status, add, explain, remove, classify, preference. ' +
-      'add marks terms as "the user confirmed they know it" and is refused unless the real user message said so. ' +
-      'explain marks terms as "always give a short gloss". remove deletes one confirmation. ' +
-      'classify only changes a term category (common/domain/project/unclassified), which never suppresses an explanation. ' +
-      'preference sets a whole category to "explain" or "no-explain" ("不要传 auto，用 preference 的 clear 分支"). ' +
-      'All user-facing strings are Chinese.',
+    description: '查看或修改术语清单。' + ACTION_HINT,
     parameters: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: ['list', 'status', 'add', 'explain', 'remove', 'classify', 'preference'] },
-        terms: { type: 'array', items: { type: 'string' }, description: 'Terms for add/explain/remove.' },
-        term: { type: 'string', description: 'One term for status/classify.' },
-        category: { type: 'string', enum: Object.keys(CATEGORIES) },
-        scope: { type: 'string', enum: ['decisions', 'observed'], description: 'list scope; defaults to decisions.' },
-        policy: { type: 'string', enum: ['explain', 'no-explain', 'auto'], description: 'preference policy; auto clears it.' },
+        action: { type: 'string', enum: ['list', 'status', 'add', 'explain', 'remove', 'classify', 'preference', 'context'] },
+        terms: { type: 'array', items: { type: 'string' }, description: '术语列表' },
+        term: { type: 'string', description: '单个术语' },
+        category: { type: 'string', description: '类别：project 等' },
+        policy: { type: 'string', enum: ['explain', 'no-explain', 'auto'], description: '类别偏好' },
       },
       required: ['action'],
-      additionalProperties: false,
     },
     output: {
-      schema: {
-        type: 'object',
-        properties: {
-          ok: { type: 'boolean' },
-          text: { type: 'string' },
-        },
-      },
-      render: (_args, value) => [{ type: 'text', text: String(value?.text ?? '') }],
+      schema: { type: 'object', additionalProperties: true },
+      render: (_args, value) => [{ type: 'text', text: typeof value?.text === 'string' ? value.text : JSON.stringify(value) }],
     },
-    async execute(args, exec) {
-      store = readStore(vocabFile)
-      const action = String(args?.action ?? '')
-      const sessionId = exec?.agent?.id ? String(exec.agent.id) : ''
-      const terms = (Array.isArray(args?.terms) ? args.terms : []).map((term) => String(term).trim()).filter(Boolean)
-
-      if (action === 'list') {
-        store = readStore(vocabFile)
-        const noExplain = listDecisions(store, 'no-explain').map((decision) => decision.term)
-        const explain = listDecisions(store, 'explain').map((decision) => decision.term)
-        const observations = Object.keys(store.observations || {})
-        const pending = pendingFor(store, sessionId)
-        const preferences = listPreferences(store)
-        const show = (items) => (items.length > 12 ? items.slice(0, 12).join('、') + ' …' : items.join('、'))
-        if (args?.scope === 'observed') {
-          const top = Object.entries(store.observations || {})
-            .sort((a, b) => (b[1].count || 0) - (a[1].count || 0))
-            .map(([term]) => term)
-          return {
-            ok: true,
-            text: top.length
-              ? `观察到 ${top.length} 个词（只做统计，不影响解释）：${show(top)}`
-              : '还没有观察到任何词。',
-          }
-        }
-        const lines = [
-          `已确认 ${noExplain.length + explain.length} 条（不用解释 ${noExplain.length} / 需要解释 ${explain.length}），观察记录 ${observations.length} 条（不影响措辞），本会话待解释 ${pending.length} 条。`,
-        ]
-        if (noExplain.length) lines.push(`不用解释：${show(noExplain)}`)
-        if (explain.length) lines.push(`需要解释：${show(explain)}`)
-        if (pending.length) lines.push(`本轮要解释：${show(pending)}`)
-        if (preferences.length) {
-          lines.push('类别偏好：' + preferences.map((p) => `${CATEGORIES[p.category]}=${p.policy === 'explain' ? '要解释' : '不用解释'}`).join('；'))
-        }
-        if (!noExplain.length && !explain.length) lines.push('还没有确认过的词；观察记录不会改变措辞。')
-        return { ok: true, text: lines.join('\n') }
-      }
-
-      if (action === 'status') {
-        const term = String(args?.term ?? '').trim()
-        const info = statusOf(store, term)
-        if (!info.safe) return { ok: false, text: `「${term}」不是可用词条（可能是文件名、路径、代号或会话号），不会进入词汇库。` }
-        const policyText = info.policy === 'no-explain' ? '不用解释（用户确认过）' : info.policy === 'explain' ? '需要解释（用户要求）' : '未确认：按任务语境决定'
-        const seen = info.observation ? `观察 ${info.observation.count} 次，类别「${CATEGORIES[info.observation.category] ?? '待归类'}」` : '没有观察记录'
-        return { ok: true, text: `「${info.term}」：${policyText}；${seen}${info.pendingIn.length ? `；正在会话 ${info.pendingIn.length} 个中待解释` : ''}。` }
-      }
-
-      if (action === 'add' || action === 'explain') {
-        if (terms.length === 0) return { ok: false, text: '没有要处理的词：给 terms 一个非空数组。' }
-        const accepted = []
-        const rejected = []
-        for (const term of terms) {
-          const safe = sanitizeTerm(term)
-          if (!safe) {
-            rejected.push(`${term}（文件名/路径/代号不入库）`)
-            continue
-          }
-          if (action === 'add') {
-            const texts = userTextsFor(sessionId)
-            if (!authorizeUserConfirmation(texts, safe)) {
-              rejected.push(`${safe}（用户没有明确说过「${safe} 我懂/不用解释」，不能由 Agent 代为确认）`)
-              continue
-            }
-          }
-          accepted.push(safe)
-        }
-        if (accepted.length) {
-          const policy = action === 'add' ? 'no-explain' : 'explain'
-          const note = action === 'add' ? '用户明确确认' : '用户要求解释'
-          // Re-read at write time: a confirmation made in another window survives.
-          store = updateStore(vocabFile, (fresh) => {
-            for (const term of accepted) setPolicy(fresh, term, policy, note)
-            return fresh
-          })
-        }
-        const parts = []
-        if (accepted.length) {
-          parts.push(action === 'add' ? `已记为不用解释：${accepted.join('、')}` : `已记为需要解释：${accepted.join('、')}`)
-        }
-        if (rejected.length) parts.push(`未通过：${rejected.join('；')}`)
-        if (!accepted.length && action === 'add') {
-          parts.push('本轮直接解释这些词就行；用户明确说过以后不用解释时再记。')
-        }
-        return { ok: accepted.length > 0, text: parts.join('\n') }
-      }
-
-      if (action === 'remove') {
-        if (terms.length === 0) return { ok: false, text: '没有要删除的词：给 terms 一个非空数组。' }
-        const removed = []
-        store = updateStore(vocabFile, (fresh) => {
-          for (const term of terms) if (removeDecision(fresh, term)) removed.push(String(term).trim())
-          return fresh
-        })
-        if (removed.length === 0) return { ok: true, text: '这些词本来就没有确认记录。' }
-        return { ok: true, text: `已删除确认：${removed.join('、')}` }
-      }
-
-      if (action === 'classify') {
-        const term = String(args?.term ?? '').trim()
-        const category = String(args?.category ?? '')
-        if (!term || !CATEGORIES[category]) {
-          return { ok: false, text: `需要 term 和有效 category（${Object.keys(CATEGORIES).join(' / ')}）。` }
-        }
-        let applied = false
-        store = updateStore(vocabFile, (fresh) => {
-          applied = setObservationCategory(fresh, term, category)
-          return fresh
-        })
-        if (!applied) return { ok: false, text: `「${term}」不是可用词条，没有归类。` }
-        return { ok: true, text: `已把「${term}」归到「${CATEGORIES[category]}」。归类只影响整理，不影响是否解释。` }
-      }
-
-      if (action === 'preference') {
-        const category = String(args?.category ?? '')
-        const policy = String(args?.policy ?? '')
-        if (!CATEGORIES[category]) {
-          return { ok: false, text: `需要 category（${Object.keys(CATEGORIES).join(' / ')}）。` }
-        }
-        if (policy === 'auto') {
-          let cleared = false
-          store = updateStore(vocabFile, (fresh) => {
-            cleared = clearPreference(fresh, category)
-            return fresh
-          })
-          return { ok: true, text: cleared ? `已取消「${CATEGORIES[category]}」的类别偏好。` : `「${CATEGORIES[category]}」本来就没有类别偏好。` }
-        }
-        if (!['explain', 'no-explain'].includes(policy)) {
-          return { ok: false, text: 'policy 只接受 explain / no-explain / auto（auto 表示取消）。' }
-        }
-        if (!authorizePreference(userTextsFor(sessionId), policy)) {
-          return {
-            ok: false,
-            text: `用户没有说过「${CATEGORIES[category]}默认${policy === 'explain' ? '解释' : '不用解释'}」这类话，不能由 Agent 代为设定。这次按具体情况处理就好。`,
-          }
-        }
-        store = updateStore(vocabFile, (fresh) => {
-          setPreference(fresh, category, policy, '用户明确要求')
-          return fresh
-        })
-        return {
-          ok: true,
-          text: `已设定：${CATEGORIES[category]}默认${policy === 'explain' ? '给一句解释' : '不用解释'}。它只影响这一类词，具体词上的确认仍然优先。`,
-        }
-      }
-
-      return { ok: false, text: `未知 action「${action}」。用 list / status / add / explain / remove / classify / preference。` }
+    async execute(args, toolCtx) {
+      const id = toolCtx?.agent?.id ?? toolCtx?.agent?.session?.id ?? null
+      const result = runVocabAction(id, args ?? {})
+      return { ok: result.ok, text: result.text }
     },
   }))
 
-  const decisions = Object.keys(store.decisions || {}).length
-  const observations = Object.keys(store.observations || {}).length
-  console.log(
-    `[plain-talk] host active (default ${DEFAULT_ON ? 'on' : 'off'}; section ${SECTION_NAME}@${SECTION_ORDER}; ` +
-      `vocab ${decisions} confirmed / ${observations} observed)`,
-  )
+  function knownTokensFor(sessionId) {
+    const store = readStore(vocabPath())
+    const known = Object.keys(store.decisions ?? {}).filter((term) => store.decisions[term]?.policy === 'no-explain')
+    const pending = sessions.get(sessionId)?.pending ?? getPending(store, sessionId)
+    for (const term of pending) {
+      const key = termKey(term)
+      for (let i = known.length - 1; i >= 0; i -= 1) if (termKey(known[i]) === key) known.splice(i, 1)
+    }
+    return known
+  }
+
+  function turnTexts(sessionId) {
+    if (!sessionId) return []
+    return sessions.get(sessionId)?.texts ?? []
+  }
+
+  function runVocabAction(sessionId, args) {
+    const action = String(args.action ?? '')
+    const list = [...(Array.isArray(args.terms) ? args.terms : []), ...(args.term ? [args.term] : [])]
+      .map((term) => String(term ?? '').trim())
+      .filter(Boolean)
+    const texts = turnTexts(sessionId)
+    const OK = (text) => ({ ok: true, text })
+    const NO = (text) => ({ ok: false, text })
+
+    if (action === 'list' || action === 'context') return OK(formatVocab(sessionId))
+    if (action === 'status') {
+      if (!list.length) return OK(formatVocab(sessionId))
+      const store = readStore(vocabPath())
+      return OK(list.map((term) => describeTerm(store, sessionId, term)).join('\n'))
+    }
+    if (action === 'preference') {
+      const category = String(args.category ?? '')
+      if (!['project', 'common'].includes(category)) {
+        return NO('只能按项目名（project）设置类别偏好，不支持领域、细分领域这类分类：无法确定哪些词属于该类别。')
+      }
+      const policy = String(args.policy ?? '')
+      if (!['explain', 'no-explain', 'auto'].includes(policy)) return NO('策略只能是 explain、no-explain 或 auto。')
+      if (!authorizeCategory(texts, category)) {
+        return NO('用户这一轮没有明确提出类别偏好：需要同一句里点名类别，并说明以后默认怎么处理或取消。')
+      }
+      updateStore(vocabPath(), (store) => {
+        if (policy === 'auto') delete store.preferences[category]
+        else store.preferences[category] = policy
+        return store
+      })
+      return OK(policy === 'auto' ? '已取消 ' + category + ' 类别偏好。' : '已设置 ' + category + ' 类别偏好为 ' + policy + '。')
+    }
+    if (!list.length) return NO('需要提供术语。')
+
+    if (action === 'add') {
+      const unsafe = list.filter((term) => !isSafeTerm(term))
+      if (unsafe.length) return NO('这些不像术语或疑似凭据，已拒绝：' + unsafe.join('、'))
+      const denied = list.filter((term) => !authorizeUserConfirmation(texts, term))
+      if (denied.length) {
+        return NO('用户这一轮没有明确说已经知道：' + denied.join('、') + '。只提问、只在任务里使用、或出现在举例/引用里，都不算确认。')
+      }
+      updateStore(vocabPath(), (store) => {
+        for (const term of list) setPolicy(store, term, 'no-explain')
+        return store
+      })
+      return OK('已加入免解释清单：' + list.join('、'))
+    }
+    if (action === 'explain') {
+      const denied = list.filter((term) => !authorizeExplainPolicy(texts, term))
+      if (denied.length) return NO('用户这一轮没有要求长期解释：' + denied.join('、') + '。一次性的“解释一下”不改变长期偏好。')
+      updateStore(vocabPath(), (store) => {
+        for (const term of list) setPolicy(store, term, 'explain')
+        return store
+      })
+      return OK('已标记为每次都要解释：' + list.join('、'))
+    }
+    if (action === 'remove') {
+      const store = readStore(vocabPath())
+      const missing = list.filter((term) => !findDecisionKey(store, term))
+      if (missing.length) return NO('这些词本来就不在长期清单里：' + missing.join('、'))
+      const denied = list.filter((term) => !authorizeRevoke(texts, term))
+      if (denied.length) return NO('用户这一轮没有要求取消：' + denied.join('、'))
+      updateStore(vocabPath(), (store2) => {
+        for (const term of list) clearPolicy(store2, term)
+        return store2
+      })
+      return OK('已取消长期设置：' + list.join('、'))
+    }
+    if (action === 'classify') {
+      const category = String(args.category ?? '')
+      if (!ALLOWED_CATEGORIES.includes(category)) return NO('类别只能是 common、domain、project 或 unclassified。')
+      if (!authorizeClassify(texts)) return NO('用户这一轮没有给出归类说法。')
+      updateStore(vocabPath(), (store) => {
+        for (const term of list) setCategoryPolicy(store, term, category)
+        return store
+      })
+      return OK('已归类为 ' + category + '：' + list.join('、'))
+    }
+    return NO('未知动作。' + ACTION_HINT)
+  }
+
+  function describeTerm(store, sessionId, term) {
+    const key = findDecisionKey(store, term)
+    const decision = key ? store.decisions[key] : null
+    const pending = sessions.get(sessionId)?.pending ?? getPending(store, sessionId)
+    const pendingKey = pending.find((item) => termKey(item) === termKey(term))
+    const observation = Object.keys(store.observations ?? {}).find((item) => termKey(item) === termKey(term))
+    const parts = []
+    if (decision?.policy === 'no-explain') parts.push('历史：用户确认过免解释')
+    if (decision?.policy === 'explain') parts.push('历史：用户要求每次都解释')
+    if (!decision) parts.push('没有长期设置')
+    if (pendingKey) parts.push('本轮用户提到了它，会要求解释一次，覆盖历史设置')
+    if (observation) parts.push('观察到使用 ' + String(store.observations[observation]?.count ?? 1) + ' 次')
+    return term + '：' + parts.join('；')
+  }
+
+  function formatVocab(sessionId) {
+    const store = readStore(vocabPath())
+    const explain = Object.keys(store.decisions ?? {}).filter((term) => store.decisions[term]?.policy === 'explain')
+    const silent = Object.keys(store.decisions ?? {}).filter((term) => store.decisions[term]?.policy === 'no-explain')
+    const pending = sessions.get(sessionId)?.pending ?? getPending(store, sessionId)
+    const preferences = Object.entries(store.preferences ?? {}).map(([category, policy]) => category + '=' + policy)
+    const lines = []
+    lines.push('免解释（' + silent.length + '）：' + (silent.length ? silent.join('、') : '无'))
+    lines.push('每次解释（' + explain.length + '）：' + (explain.length ? explain.join('、') : '无'))
+    lines.push('本轮待解释：' + (pending.length ? pending.join('、') : '无'))
+    lines.push('类别偏好：' + (preferences.length ? preferences.join('、') : '无'))
+    lines.push('观察词数：' + Object.keys(store.observations ?? {}).length)
+    return lines.join('\n')
+  }
+
+  return { sessionEnabled, setSessionEnabled }
 }
 
-function renderCheck(value) {
-  const issues = Array.isArray(value?.issues) ? value.issues : []
-  const stats = value?.stats ?? {}
-  const label = { error: '必须改', warn: '建议改', info: '参考' }
-  if (issues.length === 0) {
-    return `说人话自检：没有发现明确问题。\n字数 ${stats.chars ?? 0}，行数 ${stats.lines ?? 0}，未解释代号 ${stats.identifiers ?? 0}，回指 ${stats.backrefs ?? 0}。`
+// ---------- 小工具 ----------
+
+function textOf(message) {
+  const content = message?.content
+  if (typeof content === 'string') return content.trim()
+  if (Array.isArray(content)) return content.filter((part) => part?.type === 'text').map((part) => part.text).join(' ').trim()
+  return ''
+}
+
+function lastUserRequestFromLog(log) {
+  if (!Array.isArray(log)) return ''
+  let from = 0
+  for (let i = log.length - 1; i >= 0; i -= 1) if (log[i]?.type === 'turn/start') { from = i + 1; break }
+  for (let i = log.length - 1; i >= from; i -= 1) {
+    const event = log[i]
+    if (event?.type !== 'user/message' && event?.type !== 'agent/inbox/spliced') continue
+    const message = event.data ?? {}
+    const kind = message.source?.kind
+    if (kind && kind !== 'user') continue
+    const text = textOf(message)
+    if (text && !NOT_USER_TEXT.test(text)) return text
   }
-  const errors = issues.filter((issue) => issue.severity === 'error').length
-  const warns = issues.filter((issue) => issue.severity === 'warn').length
-  const infos = issues.length - errors - warns
-  const header = [`说人话自检：${errors} 个必须改，${warns} 个建议改${infos ? `，${infos} 条参考` : ''}。`, '']
-  const lines = header
-  for (const issue of issues) {
-    lines.push(`[${label[issue.severity] ?? '建议改'}] ${issue.message}`)
-    if (issue.fix) lines.push(`  改法：${issue.fix}`)
+  return ''
+}
+
+// 本机回环判定：空 socket（Unix socket / 内部调用）、IPv6 ::1、
+// 127.0.0.0/8 整段、以及 IPv4 映射的十六进制写法（::ffff:7f00:1）。
+function isLoopbackAddress(remote) {
+  const raw = String(remote ?? '').trim().toLowerCase()
+  if (!raw) return true
+  if (raw === '::1' || raw === 'localhost') return true
+  const mapped = raw.startsWith('::ffff:') ? raw.slice(7) : raw
+  if (mapped.startsWith('127.')) return true
+  // ::ffff:7f00:1 这类十六进制映射，前两段 7f00:xxxx 覆盖 127.0.0.0/16
+  if (mapped.startsWith('7f00:')) return true
+  return false
+}
+
+function readSessionId(url) {
+  const query = String(url ?? '').split('?')[1] ?? ''
+  for (const pair of query.split('&')) {
+    const [key, value = ''] = pair.split('=')
+    if (key !== 'sessionId') continue
+    try { return decodeURIComponent(value) } catch { return value }
   }
-  return lines.join('\n')
+  return ''
+}
+
+async function readBody(req) {
+  const chunks = []
+  if (req && typeof req[Symbol.asyncIterator] === 'function') {
+    for await (const chunk of req) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)))
+    return Buffer.concat(chunks).toString('utf8')
+  }
+  if (req && typeof req.on === 'function') {
+    await new Promise((resolve, reject) => {
+      req.on('data', (chunk) => chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk))))
+      req.on('end', resolve)
+      req.on('error', reject)
+    })
+    return Buffer.concat(chunks).toString('utf8')
+  }
+  return ''
+}
+
+function end(res, status, payload) {
+  if (res.statusCode !== undefined) res.statusCode = status
+  if (typeof res.setHeader === 'function') res.setHeader('content-type', 'application/json; charset=utf-8')
+  if (typeof res.end === 'function') res.end(JSON.stringify(payload))
+}
+
+function formatCheckResult(result) {
+  const issues = result?.issues ?? []
+  if (!issues.length) return '没有发现问题。'
+  return issues.map((issue) => '- [' + issue.severity + '] ' + issue.rule + '：' + issue.message).join('\n')
 }

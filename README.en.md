@@ -78,30 +78,38 @@ Restart DSH after installing.
 
 ## Vocabulary
 
-`$DSH_HOME/profiles/<profile>/plain-talk-vocab.json`, one file per DSH profile, shared across sessions. It holds three layers with very different power:
+`$DSH_HOME/profiles/<profile>/plain-talk-vocab.json` — one file per DSH profile, shared across sessions. Four layers with different authority:
 
-|Layer|What it records|Changes wording?|
+|Layer|What it holds|Affects wording|
 |-|-|-|
-|observations|words you typed; statistics only|**No**, never affects explanations|
-|decisions|what you explicitly confirmed ("I know it" / "always explain")|**Yes**; the only layer that takes effect|
-|pending|subjects this turn must explain|this turn only; cleared when the turn ends|
+|Observations `observations`|Words you typed; statistics only|**No**, never|
+|Decisions `decisions`|Your explicit "I know this / no need to explain" or "always explain"|**Yes** — the only long-lived layer|
+|Pending `pending`|Terms mentioned this turn that need explaining once|This turn only; cleared on turn end or cancel|
+|Category preference `preferences`|Per-category default; project names only|Yes, but a per-term decision wins|
 
-So the first use of a term, a pasted report full of terms, or a file name only adds an observation. The plugin will not conclude that you already know it.
+**Authorization rules** (each maps to a case in `test/regressions.mjs`):
 
-* `plain_talk_vocab` records "no explanation needed" only when a real user message said so; an agent calling it on its own is refused and told the user's words are missing.
-* "Research X" marks X as pending: this turn still explains X, and the mark is cleared at turn end. X does **not** become "known".
-* "Explain X" overrides history: even a term confirmed earlier is explained again this turn.
-* File names, paths, URLs, commit hashes, session ids and experiment codes (EXP-7, DEV-1K, run-3) are never learned as vocabulary.
+- Only the current turn's messages count. Last turn's "I know this" does not carry over — say it again if you mean it.
+- Negation and questions apply within the same clause: "Docker I know, Redis I don't" records Docker only.
+- Examples, quotations, code snippets and terms merely used in a task are not confirmations.
+- "Explain X" applies to this turn only; it never flips the long-term preference. Say "always explain X from now on" for that.
+- No guessing: "I think", "probably" and inferred seniority are not confirmations.
+- Category preferences accept project names only. Requests like "plainly explain computer-science concepts" are rejected with a stated reason.
 
-Maintain it with `plain_talk_vocab`: `list` (add `scope: observed` to see observations) / `status` / `add` / `explain` / `remove` / `classify` / `preference`, or with `node dsh/vocab-cli.js status|list|set|remove|which|render`.
+**Switch semantics:** when the toggle is off the plugin injects nothing, records no observations and changes no long-term settings — including the current turn's one-off explain requests. Explicit tool calls you issue still work, because they are your own instruction.
 
-`preference` sets a category-wide default, for example "explain computer-science concepts by default" applies to the domain category. It needs the user's own words; the agent guessing "you are a programmer" is refused. A term-level confirmation outranks the category preference.
+Entry points: tool `plain_talk_vocab` and CLI `node dsh/vocab-cli.js status|list|set|remove|which|render`.
 
-An old v1 vocabulary is migrated before the first write: every old entry becomes an observation, the decision layer starts empty (v1 never recorded a real user confirmation), and the original file is kept as `plain-talk-vocab.json.bak-v1.json`. Migration is idempotent.
+**Write safety:** each write takes a lock (`plain-talk-vocab.json.lock`), re-reads the file, changes only its own terms, then replaces atomically; a crashed process leaves a stale lock that is reclaimed after 15 seconds. Corrupt files and files newer than the supported version are refused rather than overwritten; read-only views degrade to an empty store.
 
-Earlier versions kept one shared file at `$DSH_HOME/plain-talk-vocab.json`. The first time a profile is used, that file is copied into the profile location with a `.legacy-shared.json` backup, and the profiles then evolve independently.
+**Migration:** older files are backed up to `plain-talk-vocab.json.bak-v1.json` first (once; if that path is occupied the write is refused), then migrated:
 
-Two DSH windows writing at once: every write re-reads the file and only touches the terms it changed, so a stale snapshot does not erase another window's confirmations. There is no cross-process file lock, so a millisecond-level simultaneous write can still lose one entry.
+- v1 `terms` (old auto-learning) all become observations; the decision layer starts empty.
+- v2 `observations` / `decisions` / `preferences` are preserved as-is.
+- `pending` is turn-scoped and dropped.
+- Migration is idempotent. The legacy shared file `$DSH_HOME/plain-talk-vocab.json` is no longer copied into a profile automatically; run `node dsh/vocab-cli.js migrate` under the target profile if you want it.
+
+**Not verified yet:** per-profile data isolation after a DSH restart, and concurrency in a real multi-process GUI. Only file-level and simulated-context checks exist so far.
 
 ## Self-check tool
 

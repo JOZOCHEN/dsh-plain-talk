@@ -78,30 +78,38 @@ dsh plugin --profile desktop add ./dsh-plain-talk
 
 ## 词汇清单
 
-`$DSH_HOME/profiles/<profile>/plain-talk-vocab.json`，每个 DSH profile 一份，跨会话共享。里面有三层，权限完全不同：
+`$DSH_HOME/profiles/<profile>/plain-talk-vocab.json`，每个 DSH profile 一份，跨会话共享。里面分四层，权限完全不同：
 
 |层|记什么|会不会改变措辞|
 |-|-|-|
-|观察记录 `observations`|你打过的词，只做统计|**不会**，永远不会影响解释|
-|确认 `decisions`|你明确说过"我懂了/以后不用解释"或"要解释"|**会**，这是唯一生效的一层|
-|待解释 `pending`|本轮正在调研、必须解释的词|本轮会，轮结束即清除|
+|观察 `observations`|你打过的词，只做统计|**不会**，永远不影响解释|
+|确认 `decisions`|你明确说过"我懂了 / 以后不用解释"或"以后每次都解释"|**会**，这是唯一长期生效的一层|
+|待解释 `pending`|本轮提到、需要解释一次的术语|本轮会，轮结束或取消即清除|
+|类别偏好 `preferences`|按类别设的默认，目前只支持项目名|会，但具体词上的确认优先|
 
-所以：你第一次用到某个词、粘贴一份提到很多术语的报告、或用文件名叫它，都只会增加观察记录，不会让插件以为你已经懂了。
+**授权规则**（每条都能对上 `test/regressions.mjs` 的用例）：
 
-* 只有你说过"XX 我懂，以后不用解释"这类话，`plain_talk_vocab` 才会把 XX 记为不用解释；Agent 自己调用会被拒绝，并说明缺少你的原话。
-* "调研 X"分两步：X 记为待解释，本轮照常解释 X；本轮结束后这条标记清除，X **不会**变成"已知"。
-* 你要求"解释一下 X"时覆盖历史设置：就算以前记为不用解释，这轮也会解释。
-* 文件名、路径、URL、提交哈希、会话号、实验代号（EXP-7、DEV-1K、run-3）不会被自动记成词汇。
+- 只认你当轮消息里写的话。上一轮的"我懂"不延续到这一轮，要授权就在新消息里再说一次。
+- 否定和疑问只在同一短句内生效："Docker 我懂，Redis 不懂"只记住 Docker，不会把 Redis 记成已知。
+- 举例、引用、反引号里的示例、任务里顺带提到的词，都不算确认。"帮我改 Kubernetes 配置"不会让 Kubernetes 变成已知。
+- "解释一下 X"只影响本轮，不改长期偏好；要长期解释得说"以后每次都解释 X"。
+- 不认猜测：说"我猜""应该是"不算确认；插件也不会按你的职业或用量替你推断。
+- 类别偏好目前只支持项目名（project）。"计算机相关的概念默认简单解释"这类说法会被明确拒绝并说明原因，不会静默忽略。
 
-维护用 `plain_talk_vocab`：`list`（可加 `scope: observed` 看观察词）/ `status` / `add` / `explain` / `remove` / `classify` / `preference`，或命令行 `node dsh/vocab-cli.js status|list|set|remove|which|render`。
+**开关语义：** 关闭时三件事都不做——不注入任何段落、不记录观察、不改长期设置；本轮的一次性解释请求也不保存。你仍然可以显式调用工具加词或改设置，因为那是你亲口下的指令。
 
-`preference` 设的是类别级默认，比如你说"计算机相关的概念默认简单解释"，它就对「专业词汇」这一类生效；同样需要你亲口说过，Agent 自己推断"你是程序员"不算。具体词上的确认优先于类别偏好。
+维护入口：工具 `plain_talk_vocab`（`list` / `status` / `add` / `explain` / `remove` / `classify` / `preference` / `context`），或命令行 `node dsh/vocab-cli.js status|list|set|remove|which|render`。
 
-旧版词汇库会在第一次写入前自动迁移：旧条目全部降级为观察记录，确认层从空开始（旧版本没有任何一次真实用户确认），原文件留一份 `plain-talk-vocab.json.bak-v1.json`。迁移幂等，可重复执行。
+**写入安全：** 每次写入加锁（`plain-talk-vocab.json.lock`）、重读文件后只改自己动过的词、原子替换、写完释放；进程崩溃留下的陈旧锁超过 15 秒会被回收。文件损坏或版本高于当前支持的版本时拒绝覆盖，只读展示降级为空词库。
 
-旧版本只有一份共享词库 `$DSH_HOME/plain-talk-vocab.json`。首次在某个 profile 下使用时，会把这份旧文件复制到该 profile 的位置并留下 `.legacy-shared.json` 备份，之后两个 profile 各改各的。
+**迁移：** 版本低于当前时先备份成 `plain-talk-vocab.json.bak-v1.json`（只备一次；备份路径被占用则拒绝写入），再迁移：
 
-两个 DSH 窗口同时写入时，每次写入前会重读文件，只改自己动过的词，不会用旧快照覆盖别人的确认；但没有跨进程文件锁，毫秒级的同时写仍可能丢一条。
+- v1 的 `terms`（旧自动学习记录）全部降级为观察记录，确认层从空开始。
+- v2 已有的 `observations` / `decisions` / `preferences` 原样保留，不会因为迁移丢数据。
+- `pending` 只在当轮有效，迁移时丢弃。
+- 迁移幂等，可重复执行。旧版共享文件 `$DSH_HOME/plain-talk-vocab.json` 不再自动复制进 profile；需要时用 `node dsh/vocab-cli.js migrate` 在目标 profile 下显式迁移。
+
+**尚未验证：** profile 数据隔离（重启 DSH 后是否严格按 profile 分开读写）和真实多进程 GUI 场景下的并发表现，目前只有文件级与模拟上下文验证。
 
 ## 自检工具
 
