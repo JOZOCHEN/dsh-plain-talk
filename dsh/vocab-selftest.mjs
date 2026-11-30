@@ -12,8 +12,10 @@ import {
   migrateStore,
   readStore,
   renderPromptBlock,
+  resolveVocabPath,
   selectTerms,
   setPolicy,
+  updateStore,
 } from './vocab-policy.js'
 
 let failed = 0
@@ -27,6 +29,8 @@ const checkTrue = (label, cond) => check(label, Boolean(cond), true)
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'vocab-'))
 process.env.DSH_HOME = home
 process.env.PLAIN_TALK_DEFAULT = 'on'
+// 用例固定用共享路径；profile 隔离在下面单独测。
+delete process.env.DSH_PROFILE
 const vocabFile = path.join(home, 'plain-talk-vocab.json')
 const stateFile = path.join(home, 'plain-talk.json')
 fs.writeFileSync(stateFile, JSON.stringify({ version: 1, sessions: { 's-off': false } }, null, 2))
@@ -36,15 +40,21 @@ const makeCtx = () => {
   const sections = []
   const tools = []
   const listeners = new Map()
+  const routes = []
   const ctx = {
     effect(fn) { const d = fn(); return typeof d === 'function' ? d : () => {} },
-    inject() { return () => {} },
+    inject(services, fn) {
+      if (Array.isArray(services) && services.includes('webServer')) {
+        fn({ effect: (f) => f(), webServer: { register: (route) => { routes.push(route); return () => {} } } })
+      }
+      return () => {}
+    },
     on(name, fn) { const list = listeners.get(name) ?? []; list.push(fn); listeners.set(name, list); return () => {} },
     systemPrompt: { section(s) { sections.push(s); return () => {} } },
     tools: { register(tool) { tools.push(tool); return () => {} } },
     logger: { info() {}, warn() {}, error() {}, debug() {} },
   }
-  return { ctx, sections, tools, listeners }
+  return { ctx, sections, tools, listeners, routes }
 }
 
 const emit = (env, name, ...args) => {
@@ -200,7 +210,26 @@ check('损坏文件降级为空库', Object.keys(broken.decisions).length, 0)
 checkTrue('损坏时不抛错、仍能渲染', typeof vocabText(env, 's-on') === 'string')
 check('损坏后不残留确认', Object.keys(readStore(vocabFile).decisions).length, 0)
 
-// ---------- 11. CLI ----------
+// ---------- 11. profile 隔离与并发写入 ----------
+const altHome = fs.mkdtempSync(path.join(os.tmpdir(), 'vocab-profile-'))
+fs.writeFileSync(path.join(altHome, 'plain-talk-vocab.json'), JSON.stringify(emptyStore(), null, 2))
+const scoped = resolveVocabPath({ home: altHome, profile: 'desktop' })
+check('有 profile 时用独立文件', scoped.includes(path.join('profiles', 'desktop')), true)
+checkTrue('首次使用复制旧共享词库', fs.existsSync(scoped))
+checkTrue('复制时保留旧文件备份', fs.existsSync(scoped + '.legacy-shared.json'))
+const other = resolveVocabPath({ home: altHome, profile: 'work' })
+check('不同 profile 互相隔离', other !== scoped, true)
+check('无 profile 时仍用共享路径', resolveVocabPath({ home: altHome, profile: '' }), path.join(altHome, 'plain-talk-vocab.json'))
+
+const raceFile = path.join(altHome, 'race.json')
+fs.writeFileSync(raceFile, JSON.stringify(emptyStore(), null, 2))
+const stale = readStore(raceFile)
+updateStore(raceFile, (fresh) => { setPolicy(fresh, 'Alpha', 'no-explain'); return fresh })
+updateStore(raceFile, (fresh) => { setPolicy(fresh, 'Beta', 'explain'); void stale; return fresh })
+check('并发写入不丢已确认设置', Object.keys(readStore(raceFile).decisions).sort(), ['Alpha', 'Beta'])
+fs.rmSync(altHome, { recursive: true, force: true })
+
+// ---------- 12. CLI ----------
 fs.writeFileSync(vocabFile, JSON.stringify(emptyStore(), null, 2))
 const cli = (...args) => JSON.parse(execFileSync('node', ['dsh/vocab-cli.js', ...args], { encoding: 'utf8' }))
 const status = cli('status')
@@ -216,6 +245,41 @@ const unrelated = cli('render', '--task', '今天天气')
 check('CLI 不渲染无关词', unrelated.block, '')
 cli('remove', 'IRF6')
 check('CLI 删除生效', cli('status').decisions, 0)
+
+// ---------- 13. 会话开关路由 ----------
+const route = env.routes[0]
+checkTrue('注册了开关路由', Boolean(route))
+const callRoute = async (method, url, body, remote = '127.0.0.1') => {
+  const req = {
+    method,
+    url,
+    socket: { remoteAddress: remote },
+    async *[Symbol.asyncIterator]() {
+      if (body !== undefined) yield Buffer.from(typeof body === 'string' ? body : JSON.stringify(body))
+    },
+  }
+  const res = {
+    statusCode: 0,
+    headers: {},
+    setHeader(name, value) { this.headers[name] = value },
+    end(payload) { this.body = payload ? JSON.parse(payload) : undefined },
+  }
+  await route.handler(req, res)
+  return { status: res.statusCode, body: res.body }
+}
+check('非回环地址被拒', (await callRoute('GET', '/plain-talk/state?sessionId=s1', undefined, '10.0.0.5')).status, 403)
+check('缺少 sessionId 被拒', (await callRoute('GET', '/plain-talk/state')).status, 400)
+check('GET 返回默认开启', (await callRoute('GET', '/plain-talk/state?sessionId=s-new')).body.enabled, true)
+const off = await callRoute('POST', '/plain-talk/state', { sessionId: 's-toggle', enabled: false })
+check('POST 关闭成功', off.body.enabled, false)
+check('关闭后 GET 读到关闭', (await callRoute('GET', '/plain-talk/state?sessionId=s-toggle')).body.enabled, false)
+check('开关按会话保存', JSON.parse(fs.readFileSync(stateFile, 'utf8')).sessions['s-toggle'], false)
+check('非法 JSON 被拒', (await callRoute('POST', '/plain-talk/state', '{oops')).status, 400)
+check('enabled 非布尔被拒', (await callRoute('POST', '/plain-talk/state', { sessionId: 's1', enabled: 'yes' })).status, 400)
+check('关闭的会话不注入规则', (() => {
+  const rules = env.sections.find((s) => s.name === 'plain-talk')
+  return rules.text({ agent: { id: 's-toggle' } })
+})(), '')
 
 fs.rmSync(home, { recursive: true, force: true })
 console.log(failed === 0 ? 'vocab-selftest: all passed' : 'vocab-selftest: ' + failed + ' failed')

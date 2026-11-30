@@ -172,6 +172,43 @@ export function saveStore(file, store) {
   return next
 }
 
+/**
+ * 读最新文件、改、再写。
+ *
+ * 词汇库是 sidecar 文件，没有跨进程锁。每次写入前重读，是为了让"另一个窗口刚
+ * 写入的确认"不被这次写覆盖：后写只影响它真正改动的词。
+ */
+export function updateStore(file, mutate) {
+  const current = readStore(file)
+  const result = mutate(current)
+  return saveStore(file, result && typeof result === 'object' ? result : current)
+}
+
+/**
+ * 解析词汇库路径。
+ *
+ * 每个 DSH profile 一份，避免专业术语偏好跨 profile 串味。旧版本只有共享的
+ * `$DSH_HOME/plain-talk-vocab.json`；首次在新位置使用时把旧文件复制过来，并保留
+ * `.legacy-shared.json` 备份，复制失败则退回旧位置，绝不静默丢数据。
+ */
+export function resolveVocabPath(options = {}) {
+  const home = options.home || process.env.DSH_HOME || path.join(process.env.USERPROFILE || process.env.HOME || '.', '.dsh')
+  const profile = options.profile === undefined ? process.env.DSH_PROFILE : options.profile
+  const shared = path.join(home, 'plain-talk-vocab.json')
+  if (!profile) return shared
+  const scoped = path.join(home, 'profiles', String(profile), 'plain-talk-vocab.json')
+  if (fs.existsSync(scoped) || !fs.existsSync(shared)) return scoped
+  try {
+    fs.mkdirSync(path.dirname(scoped), { recursive: true })
+    const legacy = `${scoped}.legacy-shared.json`
+    if (!fs.existsSync(legacy)) fs.copyFileSync(shared, legacy)
+    fs.copyFileSync(shared, scoped)
+    return scoped
+  } catch {
+    return shared
+  }
+}
+
 export function getPolicy(store, term) {
   const safe = sanitizeTerm(term)
   if (!safe) return null

@@ -245,13 +245,15 @@ export function analyze(draft, options = {}) {
     )
   }
 
-  // 5. Optional shape limits. Off by default; a caller may set them.
+  // 5. Optional shape limits. Off by default; a caller may set them. When a
+  // caller does, the result is a statistic (info), never an error: length is
+  // not a quality verdict.
   const lines = text.split('\n').filter((l) => l.trim())
   const cjk = cjkCount(narrative)
   if (limits.boxChars !== Infinity || limits.boxLines !== Infinity) {
     if (cjk > limits.boxChars || lines.length > limits.boxLines) {
       add(
-        'warn',
+        'info',
         'length',
         `回复有 ${cjk} 个汉字、${lines.length} 行，超过调用方设定的 ${limits.boxChars} 个汉字 / ${limits.boxLines} 行。`,
         '这是调用方设的阈值，不是表达规则；只在确实该删的时候删。',
@@ -270,7 +272,7 @@ export function analyze(draft, options = {}) {
     }
   }
   if (maxRun > limits.listRun) {
-    add('warn', 'list', `有一段列表 ${maxRun} 条，超过调用方设定的 ${limits.listRun} 条。`, '这是调用方设的阈值，不是表达规则。')
+    add('info', 'list', `有一段列表 ${maxRun} 条，超过调用方设定的 ${limits.listRun} 条。`, '这是调用方设的阈值，不是表达规则。')
   }
 
   const first = lines[0] ?? ''

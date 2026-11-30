@@ -78,7 +78,7 @@ dsh plugin --profile desktop add ./dsh-plain-talk
 
 ## 词汇清单
 
-`$DSH_HOME/plain-talk-vocab.json`，跨会话共享。里面有三层，权限完全不同：
+`$DSH_HOME/profiles/<profile>/plain-talk-vocab.json`，每个 DSH profile 一份，跨会话共享。里面有三层，权限完全不同：
 
 |层|记什么|会不会改变措辞|
 |-|-|-|
@@ -96,6 +96,10 @@ dsh plugin --profile desktop add ./dsh-plain-talk
 维护用 `plain_talk_vocab`：`list` / `status` / `add` / `explain` / `remove` / `classify`，或命令行 `node dsh/vocab-cli.js status|list|set|remove|which|render`。
 
 旧版词汇库会在第一次写入前自动迁移：旧条目全部降级为观察记录，确认层从空开始（旧版本没有任何一次真实用户确认），原文件留一份 `plain-talk-vocab.json.bak-v1.json`。迁移幂等，可重复执行。
+
+旧版本只有一份共享词库 `$DSH_HOME/plain-talk-vocab.json`。首次在某个 profile 下使用时，会把这份旧文件复制到该 profile 的位置并留下 `.legacy-shared.json` 备份，之后两个 profile 各改各的。
+
+两个 DSH 窗口同时写入时，每次写入前会重读文件，只改自己动过的词，不会用旧快照覆盖别人的确认；但没有跨进程文件锁，毫秒级的同时写仍可能丢一条。
 
 ## 自检工具
 

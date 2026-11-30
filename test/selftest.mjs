@@ -80,7 +80,7 @@ const has = (t, rule, o = {}) => issuesOf(t, o).some((x) => x.rule === rule);
 const severity = (t, rule, o = {}) => (issuesOf(t, o).find((x) => x.rule === rule) ?? {}).severity;
 
 check('no length warning by default', !has(zhLong, 'length'));
-check('length warning works when configured', has(zhLong, 'length', { limits: { boxChars: 100, boxLines: 1 } }));
+check('length is info when configured, not an error', severity(zhLong, 'length', { limits: { boxChars: 100, boxLines: 1 } }), 'info');
 check('long analysis is not an error', analyze(zhLong, { language: 'zh' }).ok, true);
 check('flags preamble', has('好的，我来看看。' + zhLong, 'preamble'));
 check('flags backref', has('上述问题已经修复。' + zhLong, 'backref'));

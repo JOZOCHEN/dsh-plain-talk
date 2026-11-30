@@ -17,6 +17,7 @@ import {
   setPolicy,
   sanitizeTerm,
   statusOf,
+  resolveVocabPath,
 } from './vocab-policy.js';
 
 const argv = process.argv.slice(2);
@@ -31,7 +32,7 @@ function vocabPath() {
   const explicit = opt('file');
   if (explicit) return path.resolve(explicit);
   const home = process.env.DSH_HOME || path.join(os.homedir(), '.dsh');
-  return path.join(home, 'plain-talk-vocab.json');
+  return resolveVocabPath({ home });
 }
 
 function backup(file, payload) {

@@ -36,12 +36,13 @@ import {
   recordObservation,
   removeDecision,
   renderPromptBlock,
+  resolveVocabPath,
   sanitizeTerm,
-  saveStore,
   selectTerms,
   setObservationCategory,
   setPolicy,
   statusOf,
+  updateStore,
 } from './vocab-policy.js'
 
 export const name = 'plain-talk'
@@ -79,10 +80,6 @@ function dshHome() {
 
 function statePath() {
   return join(dshHome(), 'plain-talk.json')
-}
-
-function vocabPath() {
-  return join(dshHome(), 'plain-talk-vocab.json')
 }
 
 function emptyState() {
@@ -252,7 +249,7 @@ const VALID_SESSION_ID = /^[A-Za-z0-9_.:-]{1,200}$/
 
 export function apply(ctx) {
   let state = readState()
-  const vocabFile = vocabPath()
+  const vocabFile = resolveVocabPath({ home: dshHome() })
   let store = readStore(vocabFile)
 
   // Per-Session memory. Never persisted, never sent anywhere.
@@ -284,12 +281,15 @@ export function apply(ctx) {
     // exactly what must be explained, so they may be pending even though they
     // are never learned as vocabulary.
     const research = researchTargets(text).map((term) => sanitizeTerm(term)).filter(Boolean)
-    let dirty = false
-    for (const term of research) if (markPending(store, sessionId, term)) dirty = true
-    for (const term of observationCandidates(text, research)) {
-      if (recordObservation(store, term, { session: sessionId })) dirty = true
-    }
-    if (dirty) store = saveStore(vocabFile, store)
+    const pending = research.filter((term) => !pendingFor(store, sessionId).includes(term))
+    const observed = observationCandidates(text, research)
+    if (pending.length === 0 && observed.length === 0) return
+    // Re-read at write time so another window's confirmation is not overwritten.
+    store = updateStore(vocabFile, (fresh) => {
+      for (const term of pending) markPending(fresh, sessionId, term)
+      for (const term of observed) recordObservation(fresh, term, { session: sessionId })
+      return fresh
+    })
   }
 
   const userTextsFor = (sessionId) => recentText.get(String(sessionId)) ?? []
@@ -324,7 +324,12 @@ export function apply(ctx) {
     // A finished turn means its gloss has been delivered: the pending mark
     // expires. It never becomes a confirmed "the user knows this".
     if (event.type === 'turn/end') {
-      if (clearPending(store, id)) saveStore(vocabFile, store)
+      if (pendingFor(store, id).length > 0) {
+        store = updateStore(vocabFile, (fresh) => {
+          clearPending(fresh, id)
+          return fresh
+        })
+      }
       return
     }
 
@@ -581,13 +586,18 @@ export function apply(ctx) {
               rejected.push(`${safe}（用户没有明确说过「${safe} 我懂/不用解释」，不能由 Agent 代为确认）`)
               continue
             }
-            setPolicy(store, safe, 'no-explain', '用户明确确认')
-          } else {
-            setPolicy(store, safe, 'explain', '用户要求解释')
           }
           accepted.push(safe)
         }
-        if (accepted.length) store = saveStore(vocabFile, store)
+        if (accepted.length) {
+          const policy = action === 'add' ? 'no-explain' : 'explain'
+          const note = action === 'add' ? '用户明确确认' : '用户要求解释'
+          // Re-read at write time: a confirmation made in another window survives.
+          store = updateStore(vocabFile, (fresh) => {
+            for (const term of accepted) setPolicy(fresh, term, policy, note)
+            return fresh
+          })
+        }
         const parts = []
         if (accepted.length) {
           parts.push(action === 'add' ? `已记为不用解释：${accepted.join('、')}` : `已记为需要解释：${accepted.join('、')}`)
@@ -602,9 +612,12 @@ export function apply(ctx) {
       if (action === 'remove') {
         if (terms.length === 0) return { ok: false, text: '没有要删除的词：给 terms 一个非空数组。' }
         const removed = []
-        for (const term of terms) if (removeDecision(store, term)) removed.push(String(term).trim())
-        if (removed.length) store = saveStore(vocabFile, store)
-        return { ok: true, text: removed.length ? `已删除确认：${removed.join('、')}` : '这些词本来就没有确认记录。' }
+        store = updateStore(vocabFile, (fresh) => {
+          for (const term of terms) if (removeDecision(fresh, term)) removed.push(String(term).trim())
+          return fresh
+        })
+        if (removed.length === 0) return { ok: true, text: '这些词本来就没有确认记录。' }
+        return { ok: true, text: `已删除确认：${removed.join('、')}` }
       }
 
       if (action === 'classify') {
@@ -613,10 +626,12 @@ export function apply(ctx) {
         if (!term || !CATEGORIES[category]) {
           return { ok: false, text: `需要 term 和有效 category（${Object.keys(CATEGORIES).join(' / ')}）。` }
         }
-        if (!setObservationCategory(store, term, category)) {
-          return { ok: false, text: `「${term}」不是可用词条，没有归类。` }
-        }
-        store = saveStore(vocabFile, store)
+        let applied = false
+        store = updateStore(vocabFile, (fresh) => {
+          applied = setObservationCategory(fresh, term, category)
+          return fresh
+        })
+        if (!applied) return { ok: false, text: `「${term}」不是可用词条，没有归类。` }
         return { ok: true, text: `已把「${term}」归到「${CATEGORIES[category]}」。归类只影响整理，不影响是否解释。` }
       }
 
@@ -635,14 +650,17 @@ export function apply(ctx) {
 function renderCheck(value) {
   const issues = Array.isArray(value?.issues) ? value.issues : []
   const stats = value?.stats ?? {}
+  const label = { error: '必须改', warn: '建议改', info: '参考' }
   if (issues.length === 0) {
     return `说人话自检：没有发现明确问题。\n字数 ${stats.chars ?? 0}，行数 ${stats.lines ?? 0}，未解释代号 ${stats.identifiers ?? 0}，回指 ${stats.backrefs ?? 0}。`
   }
   const errors = issues.filter((issue) => issue.severity === 'error').length
-  const warns = issues.length - errors
-  const lines = [`说人话自检：${errors} 个必须改，${warns} 个建议改。`, '']
+  const warns = issues.filter((issue) => issue.severity === 'warn').length
+  const infos = issues.length - errors - warns
+  const header = [`说人话自检：${errors} 个必须改，${warns} 个建议改${infos ? `，${infos} 条参考` : ''}。`, '']
+  const lines = header
   for (const issue of issues) {
-    lines.push(`[${issue.severity === 'error' ? '必须改' : '建议改'}] ${issue.message}`)
+    lines.push(`[${label[issue.severity] ?? '建议改'}] ${issue.message}`)
     if (issue.fix) lines.push(`  改法：${issue.fix}`)
   }
   return lines.join('\n')

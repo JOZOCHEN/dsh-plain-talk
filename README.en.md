@@ -78,7 +78,7 @@ Restart DSH after installing.
 
 ## Vocabulary
 
-`$DSH_HOME/plain-talk-vocab.json`, shared across sessions. It holds three layers with very different power:
+`$DSH_HOME/profiles/<profile>/plain-talk-vocab.json`, one file per DSH profile, shared across sessions. It holds three layers with very different power:
 
 |Layer|What it records|Changes wording?|
 |-|-|-|
@@ -96,6 +96,10 @@ So the first use of a term, a pasted report full of terms, or a file name only a
 Maintain it with `plain_talk_vocab`: `list` / `status` / `add` / `explain` / `remove` / `classify`, or with `node dsh/vocab-cli.js status|list|set|remove|which|render`.
 
 An old v1 vocabulary is migrated before the first write: every old entry becomes an observation, the decision layer starts empty (v1 never recorded a real user confirmation), and the original file is kept as `plain-talk-vocab.json.bak-v1.json`. Migration is idempotent.
+
+Earlier versions kept one shared file at `$DSH_HOME/plain-talk-vocab.json`. The first time a profile is used, that file is copied into the profile location with a `.legacy-shared.json` backup, and the profiles then evolve independently.
+
+Two DSH windows writing at once: every write re-reads the file and only touches the terms it changed, so a stale snapshot does not erase another window's confirmations. There is no cross-process file lock, so a millisecond-level simultaneous write can still lose one entry.
 
 ## Self-check tool
 
