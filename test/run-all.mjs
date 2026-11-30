@@ -21,6 +21,7 @@ const suites = [
   'test/loopback-check.mjs',
   'test/release-check.mjs',
   'test/package-check.mjs',
+  'test/cost-check.mjs',
 ]
 
 const root = path.dirname(import.meta.dirname)
