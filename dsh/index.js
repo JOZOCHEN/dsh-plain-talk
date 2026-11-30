@@ -168,23 +168,25 @@ export function apply(ctx, config = {}) {
     const data = event?.data ?? {}
     const enabled = sessionEnabled(id)
     switch (event?.type) {
-      case 'agent/inbox/spliced': {
-        // 真实事件顺序是 splice 先于 turn/start：按“文本所属轮次”判断跨轮。
-        if (entry.textsTurn !== undefined && entry.textsTurn !== entry.turn) {
-          entry.texts = []
-          entry.request = ''
-          entry.pending = []
-        }
-        entry.textsTurn = entry.turn
-        for (const message of data.inserted ?? []) {
+      case 'agent/inbox/spliced':
+      case 'user/message': {
+        // 两种来源：spliced 带 inserted 数组，user/message 直接是消息体。
+        const incoming = Array.isArray(data.inserted) ? data.inserted : [data]
+        for (const message of incoming) {
           const kind = message?.source?.kind
           if (kind && kind !== 'user') continue
           if (message?.role && message.role !== 'user') continue
           const text = textOf(message)
           if (!text || NOT_USER_TEXT.test(text)) continue
+          // 真实事件顺序是 splice 先于 turn/start：按“文本所属轮次”判断跨轮。
+          if (entry.textsTurn !== undefined && entry.textsTurn !== entry.turn) {
+            entry.texts = []
+            entry.request = ''
+            entry.pending = []
+          }
+          entry.textsTurn = entry.turn
           entry.texts.push(text)
           entry.request = text
-          // 待解释层：本轮明确问到的词 + 本轮任务里出现的术语（只收拉丁术语，中文短语不进）。
           entry.pending = [...new Set([...detectExplainRequest(text), ...extractObservedTerms(text)])].filter(isSafeTerm)
           if (enabled) recordTurn(id, entry.turn, text)
         }

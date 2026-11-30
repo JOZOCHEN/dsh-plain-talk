@@ -425,6 +425,28 @@ const STOP_TERMS = new Set([
 ])
 
 // 从一句请求里抽出“用户要求解释的术语”，保持首次出现的写法。
+// 「解释一下 A 和 B」这类并列：取动词后面整段，按连接词切开，每段只取开头的术语。
+function expandExplainList(source) {
+  const out = []
+  const verb = /(?:解释(?:一下|下)?|说明(?:一下|下)?|讲(?:一下|讲)?|什么是|啥是)/g
+  for (const m of source.matchAll(verb)) {
+    // 与主检测器一致：动词前紧贴否定词时跳过（「不用解释X」不是解释请求）。
+    const prefix = source.slice(Math.max(0, m.index - 3), m.index)
+    if (/(?:不|没|别|未|无)[\u4e00-\u9fa5]?$/.test(prefix)) continue
+    const from = m.index + m[0].length
+    let run = source.slice(from, from + 80)
+    const stop = run.search(/[。！？!?；;\n]/)
+    if (stop >= 0) run = run.slice(0, stop)
+    for (const chunk of run.split(/和|与|跟|及|以及|、|,|，|\/|\band\b/)) {
+      const head = /^\s*([A-Za-z][A-Za-z0-9_.\-+]*|[\u4e00-\u9fa5]{2,8})/.exec(chunk)
+      if (!head) continue
+      const term = cleanTerm(head[1])
+      if (term) out.push(term)
+    }
+  }
+  return out
+}
+
 export function detectExplainRequest(text) {
   const source = String(text ?? '')
   if (!source.trim()) return []
@@ -446,6 +468,12 @@ export function detectExplainRequest(text) {
       seen.add(key)
       found.push(raw)
     }
+  }
+  for (const term of expandExplainList(source)) {
+    const key = termKey(term)
+    if (seen.has(key)) continue
+    seen.add(key)
+    found.push(term)
   }
   return found
 }
