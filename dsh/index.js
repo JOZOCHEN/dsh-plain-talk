@@ -169,6 +169,13 @@ export function apply(ctx, config = {}) {
     const enabled = sessionEnabled(id)
     switch (event?.type) {
       case 'agent/inbox/spliced': {
+        // 真实事件顺序是 splice 先于 turn/start：按“文本所属轮次”判断跨轮。
+        if (entry.textsTurn !== undefined && entry.textsTurn !== entry.turn) {
+          entry.texts = []
+          entry.request = ''
+          entry.pending = []
+        }
+        entry.textsTurn = entry.turn
         for (const message of data.inserted ?? []) {
           const kind = message?.source?.kind
           if (kind && kind !== 'user') continue

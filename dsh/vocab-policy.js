@@ -61,12 +61,46 @@ const SECRET_PATTERNS = [
 ]
 const RESERVED_KEYS = new Set(['__proto__', 'prototype', 'constructor'])
 
+// 任务产物不是读者词汇：文件名、路径、URL、会话号、哈希、日期编号。
+const ARTIFACT_EXTENSIONS = new Set([
+  'js', 'mjs', 'cjs', 'ts', 'tsx', 'jsx', 'json', 'md', 'txt', 'log', 'yml', 'yaml',
+  'toml', 'ini', 'cfg', 'conf', 'py', 'go', 'rs', 'java', 'c', 'h', 'cpp', 'cs',
+  'rb', 'php', 'sh', 'ps1', 'bat', 'cmd', 'sql', 'html', 'css', 'scss', 'vue',
+  'svelte', 'lock', 'zip', 'tar', 'gz', 'tgz', 'png', 'jpg', 'jpeg', 'gif', 'svg',
+  'pdf', 'xlsx', 'docx', 'csv', 'xml', 'env', 'map', 'wasm', 'exe', 'dll', 'so',
+])
+
+function looksLikeArtifact(text) {
+  // URL 或协议前缀
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(text)) return true
+  // 绝对路径（Windows 盘符、Unix 根、相对上级）
+  if (/^[A-Za-z]:[\\/]/.test(text) || /^\.\.?[\\/]/.test(text) || text.startsWith("/")) return true
+  // 带已知扩展名的文件名或路径
+  const dot = text.lastIndexOf(".")
+  if (dot > 0 && dot < text.length - 1) {
+    const ext = text.slice(dot + 1).toLowerCase()
+    if (ARTIFACT_EXTENSIONS.has(ext)) return true
+  }
+  // 路径分隔符（术语里几乎不会出现）
+  if (/[\\/]/.test(text)) return true
+  // UUID 片段或长十六进制标识
+  if (/[0-9a-f]{8}-[0-9a-f]{4}-/i.test(text)) return true
+  if (/^[0-9a-f]{12,}$/i.test(text)) return true
+  // 尾部挂着长十六进制段（session-6149cfe7 这类）
+  if (/-[0-9a-f]{6,}$/i.test(text)) return true
+  // 日期编号（IRF6-2026-12-01 这类）
+  if (/\d{4}-\d{2}-\d{2}/.test(text)) return true
+  return false
+}
+
 export function isSafeTerm(term) {
   const text = String(term ?? '').trim()
   if (!text || text.length > 64) return false
   if (RESERVED_KEYS.has(text) || RESERVED_KEYS.has(text.toLowerCase())) return false
   if (!/[\p{L}\p{N}]/u.test(text)) return false
-  return !SECRET_PATTERNS.some((pattern) => pattern.test(text))
+  if (SECRET_PATTERNS.some((pattern) => pattern.test(text))) return false
+  if (looksLikeArtifact(text)) return false
+  return true
 }
 
 // ---------- 读取与写入 ----------
