@@ -251,8 +251,8 @@ check('v2 备份保留原观察数', Object.keys(v2Backup.observations).length, 
 check('v1 词条不产生确认', Object.keys(migratedOnce.decisions), [])
 
 resetVocab()
-startTurn(id('secret'), 'sk-abcdefghijklmnopqrstuvwxyz 我懂', 1)
-r = await call({ action: 'add', terms: ['sk-abcdefghijklmnopqrstuvwxyz'] }, id('secret'))
+startTurn(id('secret'), 'sk-telowdppqzlr 我懂', 1)
+r = await call({ action: 'add', terms: ['sk-telowdppqzlr'] }, id('secret'))
 check('疑似凭据不能入库', r.ok, false)
 startTurn(id('proto'), '__proto__ 我懂', 1)
 r = await call({ action: 'add', terms: ['__proto__'] }, id('proto'))

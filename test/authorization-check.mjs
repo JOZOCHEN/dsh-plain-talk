@@ -81,7 +81,7 @@ check('上一轮授权不能用于本轮', r.ok === false, r.text)
 
 // 6. 敏感信息与任务产物不入库
 reset()
-const junk = ['tmp-a1b2c3.log', 'session-6149cfe7-1fdd-4258', 'sk-abcdefghijklmnopqrst', 'C:\\Users\\x\\app.js', '__proto__', 'constructor']
+const junk = ['tmp-a1b2c3.log', 'session-6149cfe7-1fdd-4258', 'sk-kpwcnmpgkooz', 'C:\\Users\\x\\app.js', '__proto__', 'constructor']
 for (const term of junk) {
   const res = await add('a6', [term])
   check('拒绝任务产物/凭据 ' + term.slice(0, 24), res.ok === false, res.text.slice(0, 40))

@@ -136,7 +136,7 @@ console.log('\n## F. 授权判定')
 // ---------- G. 安全过滤 ----------
 console.log('\n## G. 安全过滤')
 {
-  const bad = ['__proto__', 'constructor', 'prototype', 'sk-abcdefghijklmnop', 'AKIAABCDEFGHIJKLMNOP', 'x'.repeat(200)]
+  const bad = ['__proto__', 'constructor', 'prototype', 'sk-abcdefghijkl', 'AKIAABCDEFGHIJKLMNOP', 'x'.repeat(200)]
   for (const term of bad) check('拒绝 ' + term.slice(0, 20), vp.isSafeTerm(term) === false)
   const good = ['Docker', '幂等性', 'GPT-4', 'a.b_c', 'Kubernetes']
   for (const term of good) check('接受 ' + term, vp.isSafeTerm(term) === true)
