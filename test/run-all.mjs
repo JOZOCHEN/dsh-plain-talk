@@ -23,6 +23,7 @@ const suites = [
   'test/package-check.mjs',
   'test/cost-check.mjs',
   'test/authorization-check.mjs',
+  'test/observation-leak-check.mjs',
 ]
 
 const root = path.dirname(import.meta.dirname)
