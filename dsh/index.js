@@ -31,11 +31,12 @@ import {
 
 export const name = 'plain-talk'
 
-// systemPrompt / tools 是必需服务；webServer 通过 ctx.inject 动态获取，
+// systemPrompt / tools 是必需服务；connection 通过 ctx.inject 动态获取，
 // 没有 Web 表面的 profile 也能挂载。
 export const inject = ['systemPrompt', 'tools']
 
-const ROUTE_STATE = '/plain-talk/state'
+const ROUTE_STATE = '/api/plain-talk/state'
+const STATE_BODY_LIMIT = 8 * 1024
 const ALLOWED_CATEGORIES = ['common', 'domain', 'project', 'unclassified']
 const ACTION_HINT = '支持的动作：list、status、add、explain、remove、classify、preference、context'
 
@@ -227,30 +228,41 @@ export function apply(ctx, config = {}) {
 
   // ---------- 浏览器状态路由 ----------
 
-  ctx.inject(['webServer'], (scope) => {
-    const server = scope.webServer
-    if (!server || typeof server.register !== 'function') return
-    scope.effect(() => server.register({
+  ctx.inject(['connection'], (scope) => {
+    const fetch = scope.connection?.fetch
+    if (!fetch || typeof fetch.register !== 'function') return
+    scope.effect(() => fetch.register({
       path: ROUTE_STATE,
-      handler: async (req, res) => {
-        const remote = req?.socket?.remoteAddress ?? ''
-        const loopback = isLoopbackAddress(req?.socket?.remoteAddress)
-        if (!loopback) return end(res, 403, { ok: false, error: 'loopback only' })
-        if (req.method === 'GET') {
-          const sessionId = readSessionId(req.url)
-          if (!sessionId) return end(res, 400, { ok: false, error: 'sessionId is required' })
-          return end(res, 200, { ok: true, sessionId, enabled: sessionEnabled(sessionId), defaultOn: defaultEnabled })
+      methods: ['GET', 'POST'],
+      requestBody: 'buffered',
+      fetch: async (request) => {
+        const url = new URL(request.url)
+        if (request.method === 'GET') {
+          const sessionId = url.searchParams.get('sessionId')
+          if (!sessionId) return response(400, { ok: false, error: 'sessionId is required' })
+          return response(200, { ok: true, sessionId, enabled: sessionEnabled(sessionId), defaultOn: defaultEnabled })
         }
-        if (req.method === 'POST') {
-          const body = await readBody(req)
+        if (request.method === 'POST') {
+          const contentLength = request.headers.get('content-length')
+          if (contentLength !== null && Number(contentLength) > STATE_BODY_LIMIT) {
+            return response(413, { ok: false, error: 'request body too large' })
+          }
+          const body = Buffer.from(await request.arrayBuffer())
+          if (body.length > STATE_BODY_LIMIT) {
+            return response(413, { ok: false, error: 'request body too large' })
+          }
+          const contentType = request.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase()
+          if (contentType !== 'application/json') {
+            return response(415, { ok: false, error: 'content type must be application/json' })
+          }
           let payload
-          try { payload = JSON.parse(body || '{}') } catch { return end(res, 400, { ok: false, error: 'invalid json' }) }
-          const sessionId = payload?.sessionId ?? readSessionId(req.url)
-          if (!sessionId) return end(res, 400, { ok: false, error: 'sessionId is required' })
-          if (typeof payload?.enabled !== 'boolean') return end(res, 400, { ok: false, error: 'enabled must be a boolean' })
-          return end(res, 200, { ok: true, sessionId, enabled: setSessionEnabled(sessionId, payload.enabled), defaultOn: defaultEnabled })
+          try { payload = JSON.parse(body.toString('utf8') || '{}') } catch { return response(400, { ok: false, error: 'invalid json' }) }
+          const sessionId = payload?.sessionId ?? url.searchParams.get('sessionId')
+          if (!sessionId) return response(400, { ok: false, error: 'sessionId is required' })
+          if (typeof payload?.enabled !== 'boolean') return response(400, { ok: false, error: 'enabled must be a boolean' })
+          return response(200, { ok: true, sessionId, enabled: setSessionEnabled(sessionId, payload.enabled), defaultOn: defaultEnabled })
         }
-        return end(res, 405, { ok: false, error: 'method not allowed' })
+        return response(405, { ok: false, error: 'method not allowed' })
       },
     }))
   })
@@ -459,50 +471,11 @@ function lastUserRequestFromLog(log) {
   return ''
 }
 
-// 本机回环判定：空 socket（Unix socket / 内部调用）、IPv6 ::1、
-// 127.0.0.0/8 整段、以及 IPv4 映射的十六进制写法（::ffff:7f00:1）。
-function isLoopbackAddress(remote) {
-  const raw = String(remote ?? '').trim().toLowerCase()
-  if (!raw) return true
-  if (raw === '::1' || raw === 'localhost') return true
-  const mapped = raw.startsWith('::ffff:') ? raw.slice(7) : raw
-  if (mapped.startsWith('127.')) return true
-  // ::ffff:7f00:1 这类十六进制映射，前两段 7f00:xxxx 覆盖 127.0.0.0/16
-  if (mapped.startsWith('7f00:')) return true
-  return false
-}
-
-function readSessionId(url) {
-  const query = String(url ?? '').split('?')[1] ?? ''
-  for (const pair of query.split('&')) {
-    const [key, value = ''] = pair.split('=')
-    if (key !== 'sessionId') continue
-    try { return decodeURIComponent(value) } catch { return value }
-  }
-  return ''
-}
-
-async function readBody(req) {
-  const chunks = []
-  if (req && typeof req[Symbol.asyncIterator] === 'function') {
-    for await (const chunk of req) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)))
-    return Buffer.concat(chunks).toString('utf8')
-  }
-  if (req && typeof req.on === 'function') {
-    await new Promise((resolve, reject) => {
-      req.on('data', (chunk) => chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk))))
-      req.on('end', resolve)
-      req.on('error', reject)
-    })
-    return Buffer.concat(chunks).toString('utf8')
-  }
-  return ''
-}
-
-function end(res, status, payload) {
-  if (res.statusCode !== undefined) res.statusCode = status
-  if (typeof res.setHeader === 'function') res.setHeader('content-type', 'application/json; charset=utf-8')
-  if (typeof res.end === 'function') res.end(JSON.stringify(payload))
+function response(status, payload) {
+  return new Response(JSON.stringify(payload), {
+    status,
+    headers: { 'content-type': 'application/json; charset=utf-8' },
+  })
 }
 
 function formatCheckResult(result) {

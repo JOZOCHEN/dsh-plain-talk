@@ -37,8 +37,8 @@ const makeCtx = () => {
   const ctx = {
     effect(fn) { const d = fn(); return typeof d === 'function' ? d : () => {} },
     inject(services, fn) {
-      if (Array.isArray(services) && services.includes('webServer')) {
-        fn({ effect: (f) => f(), webServer: { register: (route) => { routes.push(route); return () => {} } } })
+      if (Array.isArray(services) && services.includes('connection')) {
+        fn({ effect: (f) => f(), connection: { fetch: { register: (route) => { routes.push(route); return () => {} } } } })
       }
       return () => {}
     },
@@ -333,9 +333,11 @@ checkTrue('异常结束后旧待解释不残留', !sectionText(s6a).includes('EX
 const s6o = id('off-on')
 const route = env.routes[0]
 const post = async (sessionId, enabled) => {
-  const req = { method: 'POST', url: '/plain-talk/state', socket: { remoteAddress: '127.0.0.1' }, async *[Symbol.asyncIterator]() { yield Buffer.from(JSON.stringify({ sessionId, enabled })) } }
-  const res = { statusCode: 0, setHeader() {}, end(p) { this.body = JSON.parse(p) } }
-  await route.handler(req, res)
+  await route.fetch(new Request('http://localhost/api/plain-talk/state', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ sessionId, enabled }),
+  }))
 }
 await post(s6o, false)
 startTurn(s6o, '调研 EXP-12', 1)

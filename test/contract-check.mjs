@@ -24,8 +24,8 @@ const listeners = new Map()
 const ctx = {
   effect(fn) { const d = fn(); return typeof d === 'function' ? d : () => {} },
   inject(services, fn) {
-    if (Array.isArray(services) && services.includes('webServer')) {
-      fn({ effect: (f) => f(), webServer: { register: (r) => { routes.push(r); return () => {} } } })
+    if (Array.isArray(services) && services.includes('connection')) {
+      fn({ effect: (f) => f(), connection: { fetch: { register: (r) => { routes.push(r); return () => {} } } } })
     }
     return () => {}
   },
@@ -88,16 +88,16 @@ for (const s of sections) {
   check('section 空上下文返回字符串: ' + s.name, typeof value === 'string', typeof value)
 }
 
-// --- 契约 8：路由只注册在 loopback ---
+// --- 契约 8：状态路由使用 DSH authenticated Fetch API ---
 check('注册了状态路由', routes.length === 1, routes.length)
 if (routes[0]) {
-  check('路由有 path', typeof routes[0].path === 'string', routes[0].path)
-  check('路由有 handler', typeof routes[0].handler === 'function')
-  // 非 loopback 必须 403
-  const res = { statusCode: 0, setHeader() {}, end(p) { this.body = JSON.parse(p) } }
-  await routes[0].handler({ method: 'GET', url: '/plain-talk/state?sessionId=x', socket: { remoteAddress: '10.0.0.5' } }, res)
-  check('非 loopback 返回 403', res.statusCode === 403, res.statusCode)
-  check('非 loopback 带 ok:false', res.body?.ok === false, res.body)
+  check('路由 path 精确', routes[0].path, '/api/plain-talk/state')
+  check('路由 methods 精确', routes[0].methods, ['GET', 'POST'])
+  check('请求体 buffered', routes[0].requestBody, 'buffered')
+  check('路由是 Fetch handler', typeof routes[0].fetch === 'function')
+  const res = await routes[0].fetch(new Request('http://localhost/api/plain-talk/state?sessionId=x'))
+  const body = await res.json()
+  check('GET 通过 Fetch 返回状态', res.status === 200 && body.sessionId === 'x', true)
 }
 
 // --- 契约 9：事件监听不崩 ---
