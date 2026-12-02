@@ -18,7 +18,7 @@ const suites = [
   'test/injection-check.mjs',
   'test/audit.mjs',
   'test/contract-check.mjs',
-  'test/loopback-check.mjs',
+  'test/fetch-route-check.mjs',
   'test/release-check.mjs',
   'test/package-check.mjs',
   'test/cost-check.mjs',

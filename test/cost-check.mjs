@@ -65,7 +65,7 @@ endTurn('cost-c', 1)
 const routes = []
 const ctx2 = {
   effect: (fn) => { const d = fn(); return typeof d === 'function' ? d : () => {} },
-  inject: (svc, fn) => { if (Array.isArray(svc) && svc.includes('webServer')) fn({ effect: (f) => f(), webServer: { register: (r) => { routes.push(r); return () => {} } } }); return () => {} },
+  inject: (svc, fn) => { if (Array.isArray(svc) && svc.includes('connection')) fn({ effect: (f) => f(), connection: { fetch: { register: (r) => { routes.push(r); return () => {} } } } }); return () => {} },
   on: (name, fn) => { const l = listeners.get(name) ?? []; l.push(fn); listeners.set(name, l); return () => {} },
   systemPrompt: { section: (s) => { sections.push(s); return () => {} } },
   tools: { register: () => () => {} },
@@ -75,9 +75,11 @@ const mod2 = await import('../dsh/index.js')
 mod2.apply(ctx2)
 const vocab2 = sections.filter((s) => String(s.name).includes(':vocab')).pop()
 const post = async (sessionId, enabled) => {
-  const req = { method: 'POST', url: '/plain-talk/state', socket: { remoteAddress: '127.0.0.1' }, async *[Symbol.asyncIterator]() { yield Buffer.from(JSON.stringify({ sessionId, enabled })) } }
-  const res = { statusCode: 0, setHeader() {}, end(p) { this.body = JSON.parse(p) } }
-  await routes[0].handler(req, res)
+  await routes[0].fetch(new Request('http://localhost/api/plain-talk/state', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ sessionId, enabled }),
+  }))
 }
 await post('cost-off', false)
 turn('cost-off', '调研 Redis 的持久化', 1)

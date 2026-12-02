@@ -127,7 +127,7 @@ dsh plugin --profile desktop add ./dsh-plain-talk
 
 * 宿主端（`dsh/index.js`）注册一个系统提示词段落（`plain-talk`，order 55），只有当前会话开关打开时返回规则正文。
 * 浏览器端（`lib/client.js`）注册进 `conversation.input.left`，渲染 18×18 笑脸按钮。
-* 开关经 loopback 路由 `/plain-talk/state` 读写（仅 127.0.0.1 / ::1，body ≤8 KB）。
+* 开关通过 DSH 认证且仅所有者可访问的 API 路由 `api/plain-talk/state` 读写（按当前 Web 主机访问，body ≤8 KB）。
 * 状态与词表都是 JSON sidecar，原子写；不写 session 事件。
 
 ## 数据与权限
@@ -148,4 +148,3 @@ dsh plugin --profile desktop add ./dsh-plain-talk
 ## 许可
 
 MIT —— 见 [LICENSE](./LICENSE)。
-

@@ -127,7 +127,7 @@ It does not gate length and it is not the judge. The rules ask for one check bef
 
 * Host (`dsh/index.js`) registers a system-prompt section (`plain-talk`, order 55) that returns the rules only when the current session's switch is on.
 * Browser half (`lib/client.js`) registers into `conversation.input.left` and renders an 18×18 smiley button.
-* The switch is read and written over the loopback route `/plain-talk/state` (127.0.0.1 / ::1 only, body ≤8 KB).
+* The switch is read and written over DSH's authenticated, owner-only API route `api/plain-talk/state` on the current Web host (body ≤8 KB).
 * State and vocabulary are atomic JSON sidecars; no session events are written.
 
 ## Data and permissions

@@ -15,7 +15,7 @@ const tools = []
 const routes = []
 const ctx = {
   effect: (fn) => { const d = fn(); return typeof d === 'function' ? d : () => {} },
-  inject: (svc, fn) => { if (Array.isArray(svc) && svc.includes('webServer')) fn({ effect: (f) => f(), webServer: { register: (r) => { routes.push(r); return () => {} } } }); return () => {} },
+  inject: (svc, fn) => { if (Array.isArray(svc) && svc.includes('connection')) fn({ effect: (f) => f(), connection: { fetch: { register: (r) => { routes.push(r); return () => {} } } } }); return () => {} },
   on: () => () => {},
   systemPrompt: { section: (s) => { sections.push(s); return () => {} } },
   tools: { register: (t) => { tools.push(t); return () => {} } },
